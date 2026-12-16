@@ -100,20 +100,45 @@
    להרצת שני המסלולים, הריצו את הפקודות לפי הסדר. למסלול אחד בלבד, דלגו על פקודת ה־Producer של המסלול השני. **בכל מקרה הריצו את הפקודה האחרונה** כדי להעביר את ההודעות ל־Elasticsearch.
 
    ```shell
-   python poc_transit/bus_producer.py
-   python poc_cyber/cyber_producer.py
+   python -m poc_transit.bus_producer
+   python -m poc_cyber.cyber_producer
    python es_consumer.py
    ```
+
+   ה־Producers מורצים כמודולים (`python -m`) כדי שיוכלו לייבא את ההגדרות המשותפות מ־`common/`.
 
    כל Producer מבצע משיכה אחת ומסיים. בשורת `[OK] Produced` מופיע מספר האירועים שנשלחו. הצרכן מאזין לשני הנושאים עד לעצירה ב־`Ctrl+C`. כדי לטעון נתונים נוספים בזמן שהוא פועל, פתחו מסוף נוסף בשורש הפרויקט, הפעילו בו את הסביבה הווירטואלית והריצו שוב את ה־Producer הרצוי.
 
 6. **צפייה בממשקים**
 
    - **Kafka UI** — [http://localhost:8080](http://localhost:8080). פתחו את `Topics` ובדקו שהגיעו הודעות ל־`transit.buses` או ל־`cyber.threats`, בהתאם למסלול שהרצתם.
-   - **Elasticsearch** — [http://localhost:9200/_cat/indices?v](http://localhost:9200/_cat/indices?v). לאחר הודעת `[FLUSH]` בצרכן, ודאו שאין שגיאות `[ES Bulk Error]` ובדקו את עמודת `docs.count`. אם הרצתם מסלול אחד בלבד, האינדקס השני יכול להישאר ריק.
+   - **Elasticsearch** — [http://localhost:9200/_cat/indices?v](http://localhost:9200/_cat/indices?v). לאחר הודעת `Committed` בצרכן בדקו את עמודת `docs.count`. הודעות שלא ניתן לאנדקס (JSON שבור, מזהה חסר, שגיאת מיפוי) לא עוצרות את הצרכן ונשלחות לנושא `pipeline.dlq` יחד עם סיבת הכישלון. אם הרצתם מסלול אחד בלבד, האינדקס השני יכול להישאר ריק.
    - **Kibana** — [http://localhost:5601](http://localhost:5601). ב־**Stack Management → Data Views** צרו שתי תצוגות נתונים, אחת עבור `poc-transit-buses` ואחת עבור `poc-cyber-threats`. בחרו ב־`timestamp` כשדה הזמן בשתיהן. פתחו את **Analytics → Maps**, הגדירו את טווח הזמן ל־`Last 24 hours` וצרו מפה. הוסיפו שכבת **Documents** מתצוגת הנתונים הרצויה ובחרו בשדה המיקום `location`.
 
 צילומי המסך לקוחים מהמפה `Israel Live Buses Map` ומהדשבורד `POC - Global Cyber Radar`. בהתקנה חדשה יש ליצור את המפות ידנית כי קובצי הייצוא של Kibana אינם כלולים בפרויקט. כדי לקבל צבעים כמו בצילומים, הגדירו את צבע הנקודות לפי `traffic_status` בתחבורה ולפי `severity` בסייבר. במפת הסייבר הוסיפו גם שכבת **Clusters** להצגת מספר הרשומות בכל אזור.
+
+### אמינות הצרכן
+
+- **At-least-once:** ה־commit האוטומטי של Kafka כבוי. ה־offsets נשמרים רק אחרי ש־Elasticsearch קיבל את כל ה־batch. אם התהליך נופל לפני ה־commit, ההודעות נקראות שוב, ומזהי המסמך הקבועים הופכים את הקריאה החוזרת לעדכון ולא לכפילות.
+- **ניסיונות חוזרים:** שגיאות רשת, 429 ו־5xx מנוסים שוב עם backoff. אם Elasticsearch לא זמין, הצרכן נעצר בלי לבצע commit, כך ששום הודעה לא הולכת לאיבוד.
+- **Dead-letter queue:** הודעה פגומה נשלחת ל־`pipeline.dlq` במקום להפיל את הצרכן או להיעלם בשקט.
+- **Producers:** `enable.idempotence` ו־`acks=all`, ספירת אישורי מסירה מהברוקר, וניסיונות חוזרים לקריאות ה־API.
+
+כל ההגדרות (כתובות, נושאים, גודל batch) נקראות ממשתני סביבה או מ־`.env`. ראו [`.env.example`](.env.example) ו־[`common/config.py`](common/config.py).
+
+### בדיקות ואיכות קוד
+
+הפרויקט מנוהל גם עם [uv](https://docs.astral.sh/uv/) (`pyproject.toml`). בדיקות היחידה לא צריכות Docker או רשת.
+
+```shell
+uv sync
+uv run pytest            # בדיקות יחידה
+uv run ruff check .      # lint
+uv run ruff format .     # עיצוב קוד
+uv run pre-commit install   # הפעלת הבדיקות לפני כל commit (פעם אחת)
+```
+
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) מריץ lint, עיצוב, בדיקות ואימות של `docker-compose.yml` על כל Pull Request.
 
 ### עצירה
 

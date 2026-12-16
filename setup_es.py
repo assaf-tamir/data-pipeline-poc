@@ -1,9 +1,19 @@
-import requests
+"""Creates the Elasticsearch indices with explicit mappings (`location` as geo_point).
 
-ES_URL = "http://localhost:9200"
+Idempotent: an existing index is left untouched.
+"""
+
+from __future__ import annotations
+
+import logging
+
+from common import config
+from common.infra import http_session, setup_logging
+
+log = logging.getLogger("setup_es")
 
 INDICES = {
-    "poc-transit-buses": {
+    config.TRANSIT_INDEX: {
         "mappings": {
             "properties": {
                 "event_id": {"type": "keyword"},
@@ -11,10 +21,7 @@ INDICES = {
                 "operator_id": {"type": "integer"},
                 "operator_name": {"type": "keyword"},
                 "line_number": {"type": "keyword"},
-                "route_name": {
-                    "type": "text",
-                    "fields": {"keyword": {"type": "keyword"}}
-                },
+                "route_name": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
                 "vehicle_id": {"type": "keyword"},
                 "velocity_kmh": {"type": "integer"},
                 "traffic_status": {"type": "keyword"},
@@ -22,7 +29,7 @@ INDICES = {
             }
         }
     },
-    "poc-cyber-threats": {
+    config.CYBER_INDEX: {
         "mappings": {
             "properties": {
                 "ioc_id": {"type": "keyword"},
@@ -46,16 +53,18 @@ INDICES = {
     },
 }
 
-def create_indices():
-    for index_name, body in INDICES.items():
-        exists = requests.head(f"{ES_URL}/{index_name}", timeout=10).status_code == 200
-        if exists:
-            print(f"[SKIP] Index '{index_name}' already exists.")
-            continue
 
-        resp = requests.put(f"{ES_URL}/{index_name}", json=body, timeout=10)
-        resp.raise_for_status()
-        print(f"[OK] Created index '{index_name}' with geo_point mapping.")
+def create_indices() -> None:
+    setup_logging()
+    with http_session(retries=5) as session:
+        for index_name, body in INDICES.items():
+            if session.head(f"{config.ES_URL}/{index_name}", timeout=10).status_code == 200:
+                log.info("[SKIP] Index '%s' already exists", index_name)
+                continue
+            resp = session.put(f"{config.ES_URL}/{index_name}", json=body, timeout=10)
+            resp.raise_for_status()
+            log.info("[OK] Created index '%s' with geo_point mapping", index_name)
+
 
 if __name__ == "__main__":
     create_indices()

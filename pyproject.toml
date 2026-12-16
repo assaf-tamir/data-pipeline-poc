@@ -1,0 +1,38 @@
+[project]
+name = "data-pipeline-poc"
+version = "0.1.0"
+description = "Live data POC: OpenBus / ThreatFox -> Kafka -> Elasticsearch -> Kibana"
+requires-python = ">=3.10"
+dependencies = [
+  "confluent-kafka>=2.6",
+  "python-dotenv>=1.0",
+  "requests>=2.32",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.8",
+  "pre-commit>=4.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+# Exploration scripts are throwaway notebooks-as-scripts, not part of the pipeline.
+extend-exclude = ["poc_*/explore_*.py", "poc_*/enrich_*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+# Hebrew in strings and comments is intentional, not "confusable" unicode.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
