@@ -1,12 +1,15 @@
-# מיפוי תחבורה ציבורית ואיומי סייבר עם Kafka ו־Kibana
+# ניטור תחבורה ציבורית בזמן אמת: תכנון מול ביצוע
 
 פרויקט גמר במסלול Cloud Big Data Engineer ב־Naya College
 
-הפרויקט משווה בין שני אבות־טיפוס לעיבוד נתונים גיאוגרפיים — מיקומי אוטובוסים בישראל מ־OpenBus ואינדיקטורים לאיומי סייבר מ־ThreatFox. אפשר להריץ כל מסלול בנפרד או את שניהם יחד.
+הפרויקט עוקב אחרי אוטובוסים בישראל בזמן אמת ובודק אם הם נוסעים לפי התכנון. הנתונים מגיעים מ־OpenBus (הסדנא לידע ציבורי), שמספק גם את לוח הזמנים המתוכנן (GTFS) וגם את הנסיעות שבוצעו בפועל (SIRI).
 
-בכל הרצה, סקריפט Python מושך נתונים מה־API, מעשיר אותם ושולח אותם ל־Kafka. צרכן משותף קורא את ההודעות וכותב אותן ל־Elasticsearch. את התוצאות אפשר לחקור ב־Kibana.
+- **ערוץ Streaming:** מיקומי האוטובוסים עוברים דרך Kafka אל Elasticsearch ומוצגים על מפה חיה ב־Kibana. Spark Structured Streaming מחשב כל 5 דקות את המהירות הממוצעת של כל קו.
+- **ערוץ Batch:** DAG יומי ב־Airflow אוסף את התכנון ואת הביצוע ל־MongoDB. PySpark מנקה ומחבר ביניהם, שומר Parquet ב־MinIO וטוען Star Schema ל־PostgreSQL. התוצאה: אילו נסיעות מתוכננות לא יצאו, ובכמה הנסיעות ארכו יותר מהמתוכנן, לפי קו ומפעיל.
 
-[להוראות ההרצה](#quick-start) · [להשוואת המסלולים](#comparison) · [לארכיטקטורת היעד](#architecture)
+בשלב ה־POC נבנה גם מסלול נוסף, מכ"ם איומי סייבר (ThreatFox), שזמין בערוץ ה־Streaming (`--profile cyber`).
+
+[להוראות ההרצה](#quick-start) · [להשוואת המסלולים](#comparison) · [לארכיטקטורה](#architecture)
 
 ## צילומי מסך מסביבת הפיתוח
 
@@ -279,7 +282,7 @@ FROM dwh.v_operator_daily WHERE full_date = '2026-12-15' ORDER BY missed_pct DES
 - [x] חיבור ל-APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
 - [x] הקמת `docker-compose.yml` ראשוני (Kafka, Kafka UI, Elasticsearch, Kibana).
 - [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ומזהי מסמכים קבועים, ובניית מפות ב־Kibana.
-- [ ] **אבן דרך:** אישור הנושא הנבחר מול השותף והמרצה (העבודה נעשתה במסלול התחבורה).
+- [x] בחירת מסלול עם השותף: תחבורה ציבורית. האישור מול המרצה מופיע בשלב 7.
 
 ### שלב 2: הרחבת התשתיות ב-Docker Compose
 - [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker) ו־**Apache Airflow**, בפרופילים `batch` ו־`spark`.
@@ -306,32 +309,20 @@ FROM dwh.v_operator_daily WHERE full_date = '2026-12-15' ORDER BY missed_pct DES
 - [x] **בונוס 9 (Performance Tuning):** אינדקסים, כולל partial index, ו־`EXPLAIN ANALYZE` ו־`explain()` עם ובלי אינדקס: [docs/performance.md](docs/performance.md).
 - [x] **בונוס 10 (Security):** Roles והרשאות (קריאה בלבד / ETL) ב־PostgreSQL וב־MongoDB, נבדקו בפועל: [docs/security.md](docs/security.md).
 - [x] דיאגרמת ארכיטקטורה סופית (למעלה).
-- [ ] מצגת והדגמה חיה בכיתה.
+
+### שלב 7: השלבים הבאים
+- [ ] **אבן דרך:** אישור הנושא מול ניב, על בסיס הארכיטקטורה והתוצאות שלמעלה.
+- [ ] **דשבורד ב־Streamlit** מעל ה־Star Schema. החיבור יהיה עם המשתמש `analyst_ro` (קריאה בלבד), ויוצגו בו מדדי היום, דירוג מפעילים, הקווים הגרועים, פילוח לפי שעה ומפה חיה מ־Elasticsearch. Kibana נשארת למפות וללוגים.
+- [ ] **איחורים ברמת התחנה:** השוואה בין זמן ההגעה המתוכנן (`gtfs_ride_stops`) לזמן ההגעה בפועל (`siri_ride_stops` והנקודה הקרובה ב־GPS). זה מדד מדויק יותר מהפרש משך הנסיעה.
+- [ ] **הרחבת ההיקף:** טעינת היסטוריה של כמה שבועות (backfill דרך ה־DAG) והגדלת `BATCH_MAX_LINES`, כדי שיהיו מגמות לאורך זמן.
+- [ ] מצגת והדגמה חיה בכיתה: מפה חיה, DAG ב־Airflow, קבצי Parquet ב־MinIO ושאילתות על ה־Star Schema.
 
 ---
 
-### פקודות ההעלאה ל-GitHub (תזכורת מהירה)
+### איך עובדים על הקוד (Git workflow)
 
-להעלאה ראשונה, צרו מאגר ריק ב־GitHub ובחרו באפשרות **Private**. פתחו את PowerShell בתיקיית הפרויקט.
-
-```powershell
-Set-Location 'C:\data-pipeline-poc'
-git init
-git status
-```
-
-ודאו שהרשימה אינה כוללת את `.env`, את תיקיות הסביבה הווירטואלית (`.venv/`, `.venv-1/`) או קובצי דגימה (`*.json`). אם אחד מהם מופיע, עדכנו את `.gitignore` ובדקו שוב. הקובץ `.env.example` אמור להופיע עם ערך לדוגמה בלבד.
-
-```powershell
-git add .
-git diff --cached --name-only
-```
-
-עברו על רשימת הקבצים המיועדים ל־commit. אם הרשימה תקינה, החליפו את `<USERNAME>` ואת `<REPO_NAME>` בשם המשתמש או הארגון ובשם המאגר ב־GitHub, כולל הסרת הסוגריים הזוויתיים, והריצו את הפקודות הבאות.
-
-```powershell
-git commit -m "Add dual POC (Israel Transit & Cyber Threat Radar) with Kafka and ELK"
-git branch -M main
-git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
-git push -u origin main
-```
+- `main` תמיד במצב שעובד. כל שינוי נעשה ב־branch נפרד ונכנס דרך **Pull Request**.
+- על כל Pull Request רץ CI ([`ci.yml`](.github/workflows/ci.yml)) עם lint, עיצוב, בדיקות יחידה, בדיקות Spark ואימות של `docker-compose.yml`. ממזגים רק כשהכול ירוק.
+- לפני commit מריצים `uv run pytest` ו־`uv run ruff check .`. אחרי `uv run pre-commit install` זה רץ אוטומטית.
+- הקוד, ההערות וה־commits כתובים באנגלית. ה־README בעברית.
+- הסודות נמצאים רק ב־`.env`, שלא נכנס ל־git. ב־`.env.example` יש רק ערכי דוגמה.
