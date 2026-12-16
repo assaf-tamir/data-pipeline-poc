@@ -153,12 +153,13 @@ docker compose --profile cyber up -d --build    # גם מסלול הסייבר (
 ```shell
 uv sync
 uv run pytest            # בדיקות יחידה
+bash scripts/test_spark.sh  # בדיקות טרנספורמציות Spark בתוך אימג' ה־Spark (Python 3.10 + Java 17)
 uv run ruff check .      # lint
 uv run ruff format .     # עיצוב קוד
 uv run pre-commit install   # הפעלת הבדיקות לפני כל commit (פעם אחת)
 ```
 
-GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) מריץ lint, עיצוב, בדיקות ואימות של `docker-compose.yml` על כל Pull Request.
+GitHub Actions ([`ci.yml`](.github/workflows/ci.yml)) מריץ על כל Pull Request את ה־lint, בדיקת העיצוב, הבדיקות ואימות של `docker-compose.yml`, ובנוסף את בדיקות ה־Spark ב־job נפרד עם Java 17.
 
 ### עצירה
 
@@ -191,80 +192,121 @@ docker compose stop
 | מגבלות הפרשנות | מהירות נמוכה עשויה לשקף עצירה בתחנה. זיהוי עומסים דורש השוואה לאורך זמן. | המיקום מתייחס לכתובת ה־IP ועשוי לייצג שרת תיווך. אי אפשר להסיק ממנו היכן נמצא התוקף. |
 | כיווני הרחבה | השוואת נסיעות בפועל ללוחות זמנים, מדידת איחורים ואיתור נסיעות חסרות | מעקב אחר שינויים בתפוצת אינדיקטורים לפי מדינה וספק לאורך זמן |
 
-השלב הבא הוא לבחור עם השותף והמרצה מסלול אחד להרחבה. התכנון ומפת הדרכים להלן מתייחסים לפרויקט הגמר.
+המשך הפרויקט נבנה במסלול **התחבורה הציבורית**: לא נדרש מפתח API, יש מודל נתונים טבעי (קווים, מפעילים, זמן), ו־OpenBus מספק גם את התכנון (GTFS) וגם את הביצוע בפועל (SIRI), כך שאפשר לבנות ניתוח Batch אמיתי ולא רק מפה חיה. מסלול הסייבר נשאר זמין בשכבת ה־Streaming (`--profile cyber`). הבחירה ממתינה לאישור המרצה.
 
 ---
 
 <a id="architecture"></a>
 
-## 3. ארכיטקטורת היעד המלאה (Target Architecture)
-בשלב הבא מתוכנן לשלב עיבוד רציף (Streaming) ועיבוד באצוות (Batch) בסביבת Docker Compose מקומית על מחשב עם 32GB RAM. כיום [קובץ ה־Compose](docker-compose.yml) מפעיל את Kafka במצב KRaft, את Kafka UI, את Elasticsearch ואת Kibana. שאר שירותי התרשים מתוכננים להמשך.
+## 3. הארכיטקטורה המלאה (ממומשת)
+
+כל רכיבי ארכיטקטורת היעד ממומשים ורצים מקומית ב־Docker Compose. הפרויקט ממשיך במסלול התחבורה הציבורית, ונבנה בו ניתוח של **תכנון מול ביצוע**: נסיעות שתוכננו ב־GTFS והשוואתן לנסיעות שבוצעו בפועל לפי SIRI.
 
 ```mermaid
 flowchart LR
-    API[Real-Time & Batch APIs] --> Prod[Python Kafka Producer]
-    API --> AF[Apache Airflow DAGs]
-
-    subgraph streaming["Streaming Path"]
-        Prod --> Kafka[(Apache Kafka)]
-        Kafka --> UI[Kafka UI]
-        Kafka --> SparkS[Spark Structured Streaming]
-        SparkS --> ES[(Elasticsearch)]
-        ES --> Kibana[Kibana Live Maps & Dashboards]
+    subgraph sources["OpenBus Stride API"]
+        SIRI[SIRI vehicle locations]
+        PLAN[GTFS rides + routes = plan]
+        ACT[SIRI rides = actual]
     end
 
-    subgraph batch["Batch Path & Storage"]
-        AF --> Mongo[(MongoDB - NoSQL Raw JSON)]
-        Mongo --> SparkB[PySpark Batch ETL]
-        SparkB --> MinIO[(MinIO / S3 - Partitioned Parquet)]
-        SparkB --> PG[(PostgreSQL - DWH Star Schema)]
+    subgraph streaming["Streaming path"]
+        Prod[bus-producer<br/>every 60s] --> Kafka[(Kafka KRaft<br/>transit.buses)]
+        Kafka --> ESsink[es-sink<br/>at-least-once + DLQ]
+        Kafka --> SparkS[Spark Structured Streaming<br/>5-min line windows]
+        Kafka --> Land[landing-sink<br/>raw NDJSON]
+        ESsink --> ES[(Elasticsearch)]
+        SparkS --> ES
+        ES --> Kibana[Kibana maps + logs]
     end
+
+    subgraph batch["Batch path - Airflow DAG, daily"]
+        Land --> Mongo[(MongoDB raw zone)]
+        PLAN --> Mongo
+        ACT --> Mongo
+        Mongo --> SparkB[PySpark batch ETL]
+        SparkB --> MinIO[(MinIO lake<br/>Parquet by date/operator)]
+        SparkB --> PG[(PostgreSQL<br/>star schema)]
+        PG --> DQ[data quality checks]
+    end
+
+    SIRI --> Prod
 ```
 
-### רכיבים בארכיטקטורת היעד
-* **Ingestion & Streaming:** Python, Apache Kafka (KRaft), Kafka UI.
-* **Distributed Processing:** Apache Spark (PySpark — Batch ETL & Structured Streaming).
-* **Orchestration:** Apache Airflow (תזמון משימות ETL יומיות/שעתיות).
-* **NoSQL Database:** MongoDB (שמירת מסמכי JSON גולמיים וחצי-מובנים).
-* **Data Lake (Partitioned Storage):** MinIO (תואם AWS S3, שמירת קבצי Parquet מחולקים לפי תאריך ומפעיל/מדינה).
-* **Relational Data Warehouse:** PostgreSQL (סכמת כוכב — Fact & Dimension Tables לאנליטיקה).
-* **Search, Visualization & Logs (Bonus):** Elasticsearch + Kibana.
+| שכבה | רכיב | קוד |
+| --- | --- | --- |
+| Ingestion | Producer ל־Kafka, שולף כל דקה | [`poc_transit/bus_producer.py`](poc_transit/bus_producer.py) |
+| Streaming | צרכן Python ל־Elasticsearch עם DLQ | [`es_consumer.py`](es_consumer.py) |
+| Streaming | Spark Structured Streaming: חלונות של 5 דקות לכל קו, עם watermark | [`spark_jobs/streaming_line_speed.py`](spark_jobs/streaming_line_speed.py) |
+| Landing | צרכן שכותב NDJSON גולמי, הקלט של ה־Batch | [`landing_consumer.py`](landing_consumer.py) |
+| Raw zone | MongoDB: נקודות GPS, נסיעות מתוכננות, נסיעות בפועל, קווים | [`batch/`](batch/) |
+| Batch ETL | PySpark: Mongo ← Silver/Gold ב־MinIO ← Star Schema ב־Postgres | [`spark_jobs/batch_etl.py`](spark_jobs/batch_etl.py) |
+| DWH | `dim_date`, `dim_operator`, `dim_line`, `fact_ride`, `agg_line_daily` + views | [`dwh_schema.sql`](docker/postgres/sql/dwh_schema.sql) |
+| Orchestration | Airflow DAG יומי: `load_pings → extract → spark_batch_etl → data_quality` | [`dags/transit_daily_batch.py`](dags/transit_daily_batch.py) |
+| Logs | לוגים של שירותי הצינור נשלחים ל־Elasticsearch (`pipeline-logs`) | [`common/es_logging.py`](common/es_logging.py) |
+
+### הרצת שכבת ה־Batch וה־Spark
+
+```shell
+docker compose --profile batch --profile spark up -d --build
+```
+
+| ממשק | כתובת | משתמש |
+| --- | --- | --- |
+| Airflow | http://localhost:8088 | `admin` / `admin` |
+| Spark Master UI | http://localhost:8082 | |
+| MinIO Console | http://localhost:9001 | `minioadmin` / `minioadmin` |
+| PostgreSQL | `localhost:5434`, DB `transit_dwh` | `analyst_ro` (קריאה בלבד) / `etl_writer` |
+| MongoDB | `localhost:27018`, DB `transit_raw` | `analyst` (קריאה בלבד) / `etl` |
+
+ה־DAG רץ כל יום ב־03:00 שעון ישראל על היום שהסתיים. להרצה ידנית של יום מסוים: ב־Airflow לחצו **Trigger DAG w/ config** והזינו `{"service_date": "2026-12-15"}`. כל המשימות אידמפוטנטיות, כך שאפשר להריץ יום שוב בבטחה. הסיסמאות הן ערכי ברירת מחדל לפיתוח בלבד וניתנות לשינוי ב־`.env`.
+
+דוגמה לשאילתה על התוצאות:
+
+```sql
+SELECT operator_name, planned_rides, missed_rides, missed_pct, avg_duration_delta_min
+FROM dwh.v_operator_daily WHERE full_date = '2026-12-15' ORDER BY missed_pct DESC;
+```
+
+ההחלטות התכנוניות מתועדות ב־[NOTES.md](NOTES.md), הביצועים ב־[docs/performance.md](docs/performance.md) וההרשאות ב־[docs/security.md](docs/security.md).
 
 ---
 
-## 4. מפת דרכים מפורטת לביצוע (Project Roadmap)
+## 4. מפת דרכים (Project Roadmap)
 
 ### שלב 1: חקר נתונים ואב-טיפוס (POC)
 - [x] הקמת מבנה פרויקט, סביבה וירטואלית (`.venv`) ואבטחת מפתחות (`.env`, `.gitignore`).
 - [x] חיבור ל-APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
 - [x] הקמת `docker-compose.yml` ראשוני (Kafka, Kafka UI, Elasticsearch, Kibana).
-- [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ומזהי מסמכים קבועים, ובניית מפות ב־Kibana בסביבת הפיתוח.
-- [ ] **אבן דרך:** אישור הנושא הנבחר מול השותף והמרצה.
+- [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ומזהי מסמכים קבועים, ובניית מפות ב־Kibana.
+- [ ] **אבן דרך:** אישור הנושא הנבחר מול השותף והמרצה (העבודה נעשתה במסלול התחבורה).
 
 ### שלב 2: הרחבת התשתיות ב-Docker Compose
-- [ ] הוספת שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker) ו-**Apache Airflow** ל-`docker-compose.yml`.
-- [ ] הגדרת Volumes קבועים, רשת פנימית משותפת ומשתני סביבה ב-`.env`.
-- [ ] יצירת Buckets ב-MinIO (`raw-zone`, `processed-parquet`).
+- [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker) ו־**Apache Airflow**, בפרופילים `batch` ו־`spark`.
+- [x] Volumes קבועים, רשת משותפת, healthchecks ומשתני סביבה ב־`.env`.
+- [x] Bucket ב־MinIO בשם `lake`, עם האזורים `silver/` ו־`gold/` כתיקיות. האזור הגולמי (raw) נמצא ב־MongoDB לפי התכנון.
 
-### שלב 3: שדרוג ערוץ ה-Streaming ל-Spark
-- [ ] החלפת ה-Consumer הפייתוני (`es_consumer.py`) ב-**Spark Structured Streaming** הקורא ישירות מ-Kafka.
-- [ ] ביצוע אגרגציות בחלונות זמן (Windowing) ב-Spark (למשל: מהירות ממוצעת לקו ב-5 דקות האחרונות / מספר אינדיקטורים חדשים למדינה בשעה).
-- [ ] כתיבת תוצאות הזמן-אמת ל-**Elasticsearch**.
+### שלב 3: Streaming ב-Spark
+- [x] **Spark Structured Streaming** שקורא ישירות מ־Kafka.
+- [x] אגרגציות בחלונות זמן: מספר נקודות, מהירות ממוצעת ושיעור עצירות לכל קו ב־5 דקות, עם watermark.
+- [x] כתיבת התוצאות ל־**Elasticsearch** (`poc-transit-line-speed`).
+- שינוי מהתכנון: הצרכן הפייתוני **לא הוחלף** אלא נשאר לאינדוקס של כל אירוע, עם DLQ ושגיאות לכל מסמך. Spark משמש למה שהוא טוב בו, אגרגציה עם state. ההסבר ב־[NOTES.md](NOTES.md).
 
-### שלב 4: בניית ערוץ ה-Batch והאחסון (MongoDB $\rightarrow$ Spark $\rightarrow$ MinIO & PostgreSQL)
-- [ ] כתיבת סקריפט קליטה ששומר את ה-JSON הגולמי ב-**MongoDB** (לשמירה על גמישות הסכימה).
-- [ ] כתיבת עבודת **PySpark Batch ETL** שטוענת מ-MongoDB, מנקה ומעשירה את הנתונים:
-  - שומרת היסטוריה בפורמט **Parquet מחולק למחיצות (Partitioned)** ב-**MinIO** (למשל: `year/month/day/operator_id` או `country_code`).
-  - טוענת טבלאות **Star Schema** לתוך **PostgreSQL** (`Fact` + `Dimensions`).
+### שלב 4: ערוץ ה-Batch והאחסון (MongoDB → Spark → MinIO & PostgreSQL)
+- [x] קליטת JSON גולמי ל־**MongoDB**: נקודות GPS מה־landing zone, ותכנון, ביצוע וקווים מ־OpenBus.
+- [x] **PySpark Batch ETL**: ניקוי, הסרת כפילויות, join של תכנון וביצוע וזיהוי ערכים חריגים.
+  - [x] **Parquet מחולק** ב־MinIO: `silver/vehicle_pings` לפי `service_date/operator_ref`, `silver/rides` ו־`gold/agg_line_daily` לפי `service_date`.
+  - [x] **Star Schema** ב־**PostgreSQL**, נטען דרך טבלאות staging ומיזוג SQL בטרנזקציה אחת.
 
 ### שלב 5: תזמון ואורקסטרציה עם Apache Airflow
-- [ ] בניית **Airflow DAG** שמתזמן באופן אוטומטי (שעתי/יומי) את משיכת הנתונים, הפעלת ה-Spark Job ואימות איכות הנתונים (Data Quality Checks).
+- [x] **Airflow DAG** יומי: משיכת נתונים, Spark Job ובדיקות איכות נתונים (Data Quality Checks) שמכשילות את הריצה כשיש בעיה.
 
 ### שלב 6: בונוסים, תיעוד והגשה (Success Criteria)
-- [ ] **בונוס 8 (ELK & Logs):** הרחבת הדשבורדים ב-Kibana ושילוב ניטור לוגים של המערכת.
-- [ ] **בונוס 9 (Performance Tuning):** יצירת אינדקסים ובדיקת תוכניות ביצוע באמצעות `EXPLAIN ANALYZE` ב־PostgreSQL ו־`explain()` ב־MongoDB.
-- [ ] **בונוס 10 (Security):** הגדרת Roles והרשאות גישה (Read-Only / ETL User) ב-PostgreSQL וב-MongoDB.
-- [ ] הכנת דיאגרמת ארכיטקטורה סופית ומצגת הדגמה חיה בכיתה.
+- [x] **בונוס 8 (ELK & Logs):** לוגים של כל שירותי הצינור ב־Kibana (`pipeline-logs`), מפות כקוד ואינדקס של אגרגציות Spark.
+- [x] **בונוס 9 (Performance Tuning):** אינדקסים, כולל partial index, ו־`EXPLAIN ANALYZE` ו־`explain()` עם ובלי אינדקס: [docs/performance.md](docs/performance.md).
+- [x] **בונוס 10 (Security):** Roles והרשאות (קריאה בלבד / ETL) ב־PostgreSQL וב־MongoDB, נבדקו בפועל: [docs/security.md](docs/security.md).
+- [x] דיאגרמת ארכיטקטורה סופית (למעלה).
+- [ ] מצגת והדגמה חיה בכיתה.
 
 ---
 

@@ -29,6 +29,7 @@ def test_event_is_enriched_from_route_lookup():
         "event_id": "9001",
         "timestamp": "2026-12-16T10:00:00+00:00",
         "operator_id": 14,
+        "line_ref": 777,
         "operator_name": "נתיב אקספרס",
         "line_number": "96",
         "route_name": "TLV-JLM",

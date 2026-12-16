@@ -12,7 +12,8 @@ import time
 from typing import Any
 
 from common import config
-from common.infra import http_session, setup_logging
+from common.http import http_session
+from common.infra import setup_logging
 
 log = logging.getLogger("setup_kibana")
 
@@ -21,6 +22,7 @@ HEADERS = {"kbn-xsrf": "setup_kibana"}
 
 TRANSIT_VIEW = config.TRANSIT_INDEX
 CYBER_VIEW = config.CYBER_INDEX
+LINE_SPEED_VIEW = config.LINE_SPEED_INDEX
 
 BASEMAP = {
     "id": "basemap",
@@ -174,11 +176,17 @@ def _with_view(layer: dict[str, Any], view_id: str) -> dict[str, Any]:
 
 
 def saved_objects() -> list[dict[str, Any]]:
-    views = [
+    log_view = {
+        "type": "index-pattern",
+        "id": config.LOG_INDEX,
+        "attributes": {"title": config.LOG_INDEX, "name": "Pipeline logs",
+                       "timeFieldName": "@timestamp"},
+    }  # fmt: skip
+    views = [log_view, *[
         {"type": "index-pattern", "id": view, "attributes": {"title": view, "name": view,
                                                              "timeFieldName": "timestamp"}}
-        for view in (TRANSIT_VIEW, CYBER_VIEW)
-    ]  # fmt: skip
+        for view in (TRANSIT_VIEW, CYBER_VIEW, LINE_SPEED_VIEW)
+    ]]  # fmt: skip
     buses = _documents_layer(
         "buses", "Buses (by traffic status)", "layer_1_source_index_pattern",
         ["line_number", "route_name", "operator_name", "velocity_kmh", "traffic_status"],
@@ -231,7 +239,7 @@ def main() -> None:
     result = resp.json()
     if not result.get("success"):
         raise SystemExit(f"Kibana import failed: {json.dumps(result.get('errors'))[:1000]}")
-    log.info("[OK] Imported %d Kibana objects (data views + 2 maps)", result["successCount"])
+    log.info("[OK] Imported %d Kibana objects (4 data views + 2 maps)", result["successCount"])
     log.info("Open %s/app/maps", KIBANA_URL)
 
 

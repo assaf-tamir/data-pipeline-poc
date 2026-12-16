@@ -18,7 +18,8 @@ from urllib.parse import urlparse
 import requests
 
 from common import config
-from common.infra import DeliveryReport, http_session, make_producer, run_job, setup_logging
+from common.http import http_session
+from common.infra import DeliveryReport, make_producer, run_job, setup_logging
 
 log = logging.getLogger("cyber_producer")
 

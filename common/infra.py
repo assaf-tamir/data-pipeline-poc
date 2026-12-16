@@ -8,10 +8,7 @@ import threading
 import time
 from collections.abc import Callable
 
-import requests
 from confluent_kafka import KafkaError, Message, Producer
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from common import config
 
@@ -21,26 +18,13 @@ def setup_logging() -> None:
         level=config.LOG_LEVEL,
         format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
     )
+    if config.LOG_TO_ES:
+        # Imported lazily: only containers that ship logs need it.
+        from common.es_logging import ElasticsearchLogHandler
 
-
-def http_session(retries: int = 3) -> requests.Session:
-    """Session that retries connection errors, 429 and 5xx with exponential backoff.
-
-    Public APIs (OpenBus, ThreatFox, ip-api) fail transiently; one retry layer here keeps
-    the producers from dying on a single bad response.
-    """
-    retry = Retry(
-        total=retries,
-        backoff_factor=1.0,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=None,  # also retry POST: our POSTs are read-only queries
-        raise_on_status=False,
-    )
-    session = requests.Session()
-    adapter = HTTPAdapter(max_retries=retry)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
-    return session
+        logging.getLogger().addHandler(
+            ElasticsearchLogHandler(config.ES_URL, config.LOG_INDEX, config.SERVICE_NAME)
+        )
 
 
 class DeliveryReport:

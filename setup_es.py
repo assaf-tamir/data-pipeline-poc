@@ -8,7 +8,8 @@ from __future__ import annotations
 import logging
 
 from common import config
-from common.infra import http_session, setup_logging
+from common.http import http_session
+from common.infra import setup_logging
 
 log = logging.getLogger("setup_es")
 
@@ -19,6 +20,7 @@ INDICES = {
                 "event_id": {"type": "keyword"},
                 "timestamp": {"type": "date"},
                 "operator_id": {"type": "integer"},
+                "line_ref": {"type": "integer"},
                 "operator_name": {"type": "keyword"},
                 "line_number": {"type": "keyword"},
                 "route_name": {"type": "text", "fields": {"keyword": {"type": "keyword"}}},
@@ -26,6 +28,33 @@ INDICES = {
                 "velocity_kmh": {"type": "integer"},
                 "traffic_status": {"type": "keyword"},
                 "location": {"type": "geo_point"},
+            }
+        }
+    },
+    config.LINE_SPEED_INDEX: {
+        "mappings": {
+            "properties": {
+                "timestamp": {"type": "date"},  # window start
+                "window_end": {"type": "date"},
+                "line_ref": {"type": "integer"},
+                "line_number": {"type": "keyword"},
+                "operator_name": {"type": "keyword"},
+                "pings": {"type": "integer"},
+                "avg_speed_kmh": {"type": "float"},
+                "stopped_pct": {"type": "float"},
+                "location": {"type": "geo_point"},
+            }
+        }
+    },
+    config.LOG_INDEX: {
+        "mappings": {
+            "properties": {
+                "@timestamp": {"type": "date"},
+                "service": {"type": "keyword"},
+                "level": {"type": "keyword"},
+                "logger": {"type": "keyword"},
+                "message": {"type": "text"},
+                "exception": {"type": "text"},
             }
         }
     },

@@ -16,7 +16,8 @@ from typing import Any
 import requests
 
 from common import config
-from common.infra import DeliveryReport, http_session, make_producer, run_job, setup_logging
+from common.http import http_session
+from common.infra import DeliveryReport, make_producer, run_job, setup_logging
 
 log = logging.getLogger("bus_producer")
 
@@ -103,6 +104,8 @@ def build_bus_event(bus: dict[str, Any], route_lookup: dict[int, dict]) -> dict[
         "event_id": str(bus.get("id")),
         "timestamp": bus.get("recorded_at_time"),
         "operator_id": op_id,
+        # join key to GTFS plan / SIRI actual rides in the batch layer
+        "line_ref": line_ref,
         # Official GTFS agency name first; the local dictionary is only a fallback.
         "operator_name": route_info.get("agency_name")
         or OPERATOR_NAMES.get(op_id, f"Operator_{op_id}"),

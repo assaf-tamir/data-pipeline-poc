@@ -1,0 +1,49 @@
+# Spark cluster image and Airflow image, built from one file so both have exactly the same
+# Spark version, Python minor version (3.10) and connector jars. A driver running inside
+# Airflow and executors running on the Spark worker must agree on all three.
+#
+#   target "spark"   -> spark-master, spark-worker, spark-streaming
+#   target "airflow" -> airflow-webserver, airflow-scheduler (driver of the batch job)
+
+# java17 variant: Python 3.10 + Java 17, the same as the Airflow image below
+ARG SPARK_IMAGE=apache/spark:3.5.3-java17-python3
+
+# ---------------------------------------------------------------------------
+# Resolve connector jars (and their transitive dependencies) once, at build time,
+# so containers never download from Maven at runtime.
+# ---------------------------------------------------------------------------
+FROM ${SPARK_IMAGE} AS jars
+USER root
+ARG PACKAGES="org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.3,org.mongodb.spark:mongo-spark-connector_2.12:10.4.0,org.postgresql:postgresql:42.7.4,org.apache.hadoop:hadoop-aws:3.3.4"
+RUN echo ':quit' | /opt/spark/bin/spark-shell \
+        --conf spark.jars.ivy=/tmp/ivy --packages "${PACKAGES}" > /tmp/resolve.log 2>&1 \
+    ; mkdir -p /jars \
+    && cp /tmp/ivy/jars/*.jar /jars/ \
+    # hadoop-client-* already ship with Spark; keep Spark's own copies
+    && rm -f /jars/hadoop-client-*.jar \
+    && ls /jars | grep -q mongo-spark-connector \
+    && ls /jars | grep -q spark-sql-kafka \
+    && ls /jars | grep -q hadoop-aws \
+    && ls /jars | grep -q postgresql
+
+# ---------------------------------------------------------------------------
+FROM ${SPARK_IMAGE} AS spark
+USER root
+RUN pip install --no-cache-dir "psycopg2-binary==2.9.10" "requests==2.32.3"
+COPY --from=jars /jars/ /opt/spark/jars/
+RUN mkdir -p /opt/spark/checkpoints && chown -R spark /opt/spark/checkpoints
+USER spark
+
+# ---------------------------------------------------------------------------
+FROM apache/airflow:2.10.4-python3.10 AS airflow
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-17-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+USER airflow
+RUN pip install --no-cache-dir \
+        "pyspark==3.5.3" "pymongo==4.10.1" "psycopg2-binary==2.9.10" "python-dotenv==1.0.1"
+COPY --from=jars --chown=airflow:root /jars/ /tmp/jars/
+RUN cp /tmp/jars/*.jar "$(python -c 'import os, pyspark; print(os.path.dirname(pyspark.__file__))')/jars/" \
+    && rm -rf /tmp/jars

@@ -33,7 +33,7 @@ from common.infra import setup_logging
 
 log = logging.getLogger("landing_consumer")
 
-LANDING_DIR = Path(os.getenv("LANDING_DIR", "data/landing"))
+LANDING_DIR = Path(config.LANDING_DIR)
 LANDING_GROUP = os.getenv("LANDING_GROUP", "poc-landing-sink")
 BATCH_MAX_MESSAGES = int(os.getenv("LANDING_BATCH_MAX_MESSAGES", "500"))
 BATCH_MAX_SECONDS = float(os.getenv("LANDING_BATCH_MAX_SECONDS", "30"))
