@@ -1,3 +1,72 @@
+x-pipeline: &pipeline
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.stream
+  image: data-pipeline-poc/stream:local
+  environment: &pipeline-env
+    KAFKA_BOOTSTRAP: kafka:29092
+    ES_URL: http://elasticsearch:9200
+    KIBANA_URL: http://kibana:5601
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    LOG_TO_ES: "true"
+  restart: unless-stopped
+  networks:
+    - poc-net
+
+x-spark: &spark
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.spark
+    target: spark
+  image: data-pipeline-poc/spark:local
+  networks:
+    - poc-net
+
+# Shared by everything that talks to the batch stores (Airflow tasks, Spark jobs).
+# Dev-only defaults; override them in .env.
+x-batch-env: &batch-env
+  MONGO_URI: mongodb://etl:${MONGO_ETL_PASSWORD:-etl_dev_password}@mongo:27017/transit_raw
+  MONGO_RAW_DB: transit_raw
+  DWH_HOST: postgres
+  DWH_PORT: "5432"
+  DWH_DB: transit_dwh
+  DWH_USER: etl_writer
+  DWH_PASSWORD: ${DWH_ETL_PASSWORD:-etl_dev_password}
+  S3_ENDPOINT: http://minio:9000
+  S3_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+  S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+  LAKE_URI: s3a://lake
+  SPARK_MASTER: spark://spark-master:7077
+  KAFKA_BOOTSTRAP: kafka:29092
+  ES_URL: http://elasticsearch:9200
+  LANDING_DIR: /opt/airflow/project/data/landing
+  BATCH_MAX_LINES: ${BATCH_MAX_LINES:-60}
+
+x-airflow: &airflow
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.spark
+    target: airflow
+  image: data-pipeline-poc/airflow:local
+  profiles: ["batch"]
+  environment:
+    <<: *batch-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://postgres:${POSTGRES_PASSWORD:-postgres_dev_password}@postgres:5432/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+    AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Jerusalem
+    AIRFLOW__WEBSERVER__DEFAULT_UI_TIMEZONE: Asia/Jerusalem
+    AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/project/dags
+    PYTHONPATH: /opt/airflow/project
+    # The batch Spark driver runs inside the scheduler (LocalExecutor); executors on the
+    # worker connect back to it by this name.
+    SPARK_DRIVER_HOST: airflow-scheduler
+  volumes:
+    - ./:/opt/airflow/project:ro
+  networks:
+    - poc-net
+
 services:
   kafka:
     image: apache/kafka:3.9.0
@@ -20,16 +89,22 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
     networks:
       - poc-net
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: provectuslabs/kafka-ui:v0.7.2
     container_name: poc-kafka-ui
     ports:
-      - "8080:8080"
+      - "${KAFKA_UI_PORT:-8080}:8080"
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
     environment:
       KAFKA_CLUSTERS_0_NAME: local-poc
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
@@ -45,6 +120,11 @@ services:
       - discovery.type=single-node
       - xpack.security.enabled=false
       - ES_JAVA_OPTS=-Xms1g -Xmx1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
     volumes:
       - es-data:/usr/share/elasticsearch/data
     networks:
@@ -56,11 +136,287 @@ services:
     ports:
       - "5601:5601"
     depends_on:
-      - elasticsearch
+      elasticsearch:
+        condition: service_healthy
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
     networks:
       - poc-net
+
+  # ---------------------------------------------------------------------------
+  # Pipeline processes. One image (docker/Dockerfile.stream), one process each.
+  # ---------------------------------------------------------------------------
+
+  # One-shot: Elasticsearch indices + Kibana data views and maps.
+  setup:
+    <<: *pipeline
+    container_name: poc-setup
+    command: ["sh", "-c", "python setup_es.py && python setup_kibana.py"]
+    environment:
+      <<: *pipeline-env
+      SERVICE_NAME: setup
+    restart: "no"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+
+  # Kafka -> Elasticsearch (live maps).
+  es-sink:
+    <<: *pipeline
+    environment:
+      <<: *pipeline-env
+      SERVICE_NAME: es-sink
+    container_name: poc-es-sink
+    command: ["python", "es_consumer.py"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      setup:
+        condition: service_completed_successfully
+
+  # Kafka -> data/landing (raw NDJSON, input of the batch layer).
+  landing-sink:
+    <<: *pipeline
+    environment:
+      <<: *pipeline-env
+      SERVICE_NAME: landing-sink
+    container_name: poc-landing-sink
+    command: ["python", "landing_consumer.py"]
+    volumes:
+      - ./data/landing:/app/data/landing
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # OpenBus -> Kafka every BUS_INTERVAL_SEC.
+  bus-producer:
+    <<: *pipeline
+    container_name: poc-bus-producer
+    command: ["python", "-m", "poc_transit.bus_producer"]
+    environment:
+      <<: *pipeline-env
+      SERVICE_NAME: bus-producer
+      BUS_INTERVAL_SEC: ${BUS_INTERVAL_SEC:-60}
+      BUS_LIMIT: ${BUS_LIMIT:-500}
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ThreatFox -> Kafka. Needs ABUSECH_AUTH_KEY in .env, so it is opt-in:
+  #   docker compose --profile cyber up -d
+  cyber-producer:
+    <<: *pipeline
+    container_name: poc-cyber-producer
+    command: ["python", "-m", "poc_cyber.cyber_producer"]
+    profiles: ["cyber"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *pipeline-env
+      SERVICE_NAME: cyber-producer
+      CYBER_INTERVAL_SEC: ${CYBER_INTERVAL_SEC:-900}
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ===========================================================================
+  # Batch layer (profile "batch"):  docker compose --profile batch up -d --build
+  # ===========================================================================
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: poc-postgres
+    profiles: ["batch"]
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_dev_password}
+      DWH_ETL_PASSWORD: ${DWH_ETL_PASSWORD:-etl_dev_password}
+      DWH_ANALYST_PASSWORD: ${DWH_ANALYST_PASSWORD:-analyst_dev_password}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./docker/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d transit_dwh"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks:
+      - poc-net
+
+  mongo:
+    image: mongo:7.0
+    container_name: poc-mongo
+    profiles: ["batch"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: root
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-root_dev_password}
+      MONGO_RAW_DB: transit_raw
+      MONGO_ETL_PASSWORD: ${MONGO_ETL_PASSWORD:-etl_dev_password}
+      MONGO_ANALYST_PASSWORD: ${MONGO_ANALYST_PASSWORD:-analyst_dev_password}
+    ports:
+      - "${MONGO_PORT:-27018}:27017"
+    volumes:
+      - mongo-data:/data/db
+      - ./docker/mongo/init-users.js:/docker-entrypoint-initdb.d/init-users.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping: 1}).ok"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    networks:
+      - poc-net
+
+  # MinIO server built by the community (pgsty), since upstream stopped publishing images.
+  minio:
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    container_name: poc-minio
+    profiles: ["batch"]
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks:
+      - poc-net
+
+  # One-shot: create the `lake` bucket.
+  minio-init:
+    image: pgsty/mc:RELEASE.2026-12-16T00-00-00Z
+    container_name: poc-minio-init
+    profiles: ["batch"]
+    entrypoint: ["sh", "-c"]
+    command:
+      - mc alias set lake http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing lake/lake
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    depends_on:
+      minio:
+        condition: service_healthy
+    restart: "no"
+    networks:
+      - poc-net
+
+  spark-master:
+    <<: *spark
+    container_name: poc-spark-master
+    profiles: ["batch", "spark"]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+    ports:
+      - "${SPARK_UI_PORT:-8082}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080 > /dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  spark-worker:
+    <<: *spark
+    container_name: poc-spark-worker
+    profiles: ["batch", "spark"]
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    environment:
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+    depends_on:
+      spark-master:
+        condition: service_healthy
+
+  # Long-running Structured Streaming driver (profile "spark"):
+  #   docker compose --profile spark up -d --build
+  spark-streaming:
+    <<: *spark
+    container_name: poc-spark-streaming
+    hostname: spark-streaming
+    profiles: ["spark"]
+    # spark-submit puts PySpark on the path; PYTHONPATH adds our package for the imports.
+    command: ["/opt/spark/bin/spark-submit", "/opt/project/spark_jobs/streaming_line_speed.py"]
+    working_dir: /opt/project
+    environment:
+      SPARK_MASTER: spark://spark-master:7077
+      SPARK_DRIVER_HOST: spark-streaming
+      KAFKA_BOOTSTRAP: kafka:29092
+      ES_URL: http://elasticsearch:9200
+      PYTHONPATH: /opt/project
+    volumes:
+      - ./spark_jobs:/opt/project/spark_jobs:ro
+      - spark-checkpoints:/opt/spark/checkpoints
+    restart: unless-stopped
+    depends_on:
+      spark-worker:
+        condition: service_started
+      kafka:
+        condition: service_healthy
+      setup:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow
+    container_name: poc-airflow-init
+    command:
+      - bash
+      - -c
+      - >-
+        airflow db migrate &&
+        (airflow users create --role Admin --username "$${AIRFLOW_ADMIN_USER:-admin}"
+        --password "$${AIRFLOW_ADMIN_PASSWORD:-admin}" --firstname Admin --lastname User
+        --email admin@example.com || true) &&
+        airflow pools set openbus_api 1 "OpenBus public API, one extract at a time"
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-webserver:
+    <<: *airflow
+    container_name: poc-airflow-webserver
+    command: ["airflow", "webserver"]
+    ports:
+      - "${AIRFLOW_PORT:-8088}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health > /dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    container_name: poc-airflow-scheduler
+    hostname: airflow-scheduler
+    command: ["airflow", "scheduler"]
+    restart: unless-stopped
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+      mongo:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      spark-worker:
+        condition: service_started
 
 networks:
   poc-net:
@@ -68,3 +424,7 @@ networks:
 
 volumes:
   es-data:
+  pg-data:
+  mongo-data:
+  minio-data:
+  spark-checkpoints:

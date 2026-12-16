@@ -1,0 +1,46 @@
+[project]
+name = "data-pipeline-poc"
+version = "0.1.0"
+description = "Live data POC: OpenBus / ThreatFox -> Kafka -> Elasticsearch -> Kibana"
+requires-python = ">=3.10"
+dependencies = [
+  "confluent-kafka>=2.6",
+  "python-dotenv>=1.0",
+  "requests>=2.32",
+  "pymongo>=4.10",
+  "psycopg2-binary>=2.9.10",
+  "tzdata>=2024.1",  # zoneinfo data on Windows
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "ruff>=0.8",
+  "pre-commit>=4.0",
+]
+# Spark transforms tests need Java 17+ and the same Spark version as the images.
+spark = [
+  "pyspark==3.5.3",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = ["spark: needs pyspark and a local JVM (uv sync --group spark)"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+# Exploration scripts are throwaway notebooks-as-scripts, not part of the pipeline.
+extend-exclude = ["poc_*/explore_*.py", "poc_*/enrich_*.py", "data"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+# Hebrew in strings and comments is intentional, not "confusable" unicode.
+ignore = ["RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
