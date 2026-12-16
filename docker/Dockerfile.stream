@@ -1,0 +1,19 @@
+# One image for every pipeline process (producers, sinks, setup scripts);
+# docker-compose picks the process with `command`.
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt
+
+COPY common/ common/
+COPY poc_transit/ poc_transit/
+COPY poc_cyber/ poc_cyber/
+COPY es_consumer.py landing_consumer.py setup_es.py setup_kibana.py ./
+
+RUN useradd --create-home --uid 1000 app && mkdir -p data/landing && chown -R app /app
+USER app

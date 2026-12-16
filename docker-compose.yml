@@ -1,3 +1,17 @@
+x-pipeline: &pipeline
+  build:
+    context: .
+    dockerfile: docker/Dockerfile.stream
+  image: data-pipeline-poc/stream:local
+  environment: &pipeline-env
+    KAFKA_BOOTSTRAP: kafka:29092
+    ES_URL: http://elasticsearch:9200
+    KIBANA_URL: http://kibana:5601
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  restart: unless-stopped
+  networks:
+    - poc-net
+
 services:
   kafka:
     image: apache/kafka:3.9.0
@@ -71,8 +85,81 @@ services:
         condition: service_healthy
     environment:
       - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
     networks:
       - poc-net
+
+  # ---------------------------------------------------------------------------
+  # Pipeline processes. One image (docker/Dockerfile.stream), one process each.
+  # ---------------------------------------------------------------------------
+
+  # One-shot: Elasticsearch indices + Kibana data views and maps.
+  setup:
+    <<: *pipeline
+    container_name: poc-setup
+    command: ["sh", "-c", "python setup_es.py && python setup_kibana.py"]
+    restart: "no"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      kibana:
+        condition: service_healthy
+
+  # Kafka -> Elasticsearch (live maps).
+  es-sink:
+    <<: *pipeline
+    container_name: poc-es-sink
+    command: ["python", "es_consumer.py"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+      setup:
+        condition: service_completed_successfully
+
+  # Kafka -> data/landing (raw NDJSON, input of the batch layer).
+  landing-sink:
+    <<: *pipeline
+    container_name: poc-landing-sink
+    command: ["python", "landing_consumer.py"]
+    volumes:
+      - ./data/landing:/app/data/landing
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # OpenBus -> Kafka every BUS_INTERVAL_SEC.
+  bus-producer:
+    <<: *pipeline
+    container_name: poc-bus-producer
+    command: ["python", "-m", "poc_transit.bus_producer"]
+    environment:
+      <<: *pipeline-env
+      BUS_INTERVAL_SEC: ${BUS_INTERVAL_SEC:-60}
+      BUS_LIMIT: ${BUS_LIMIT:-500}
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # ThreatFox -> Kafka. Needs ABUSECH_AUTH_KEY in .env, so it is opt-in:
+  #   docker compose --profile cyber up -d
+  cyber-producer:
+    <<: *pipeline
+    container_name: poc-cyber-producer
+    command: ["python", "-m", "poc_cyber.cyber_producer"]
+    profiles: ["cyber"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *pipeline-env
+      CYBER_INTERVAL_SEC: ${CYBER_INTERVAL_SEC:-900}
+    depends_on:
+      kafka:
+        condition: service_healthy
 
 networks:
   poc-net:

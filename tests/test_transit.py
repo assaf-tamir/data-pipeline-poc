@@ -59,3 +59,28 @@ def test_vehicle_id_falls_back_to_record_id():
 @pytest.mark.parametrize("missing", ["lat", "lon"])
 def test_ping_without_coordinates_is_skipped(missing):
     assert build_bus_event({**PING, missing: None}, {}) is None
+
+
+def test_gtfs_agency_name_wins_over_local_dictionary():
+    route = {"line_number": "96", "route_name": "x", "agency_name": "Official Agency"}
+    event = build_bus_event(PING, {777: route})
+    assert event is not None
+    assert event["operator_name"] == "Official Agency"
+
+
+def test_route_cache_keeps_newest_row_per_line(monkeypatch):
+    from poc_transit import bus_producer
+
+    monkeypatch.setattr(bus_producer, "_ROUTE_CACHE", {})
+    bus_producer.cache_latest_routes(
+        [
+            {"line_ref": 1, "route_short_name": "1", "route_long_name": "new", "agency_name": "A"},
+            {"line_ref": 1, "route_short_name": "1", "route_long_name": "old", "agency_name": "A"},
+            {"line_ref": 2, "route_short_name": None, "route_long_name": None},
+            {"line_ref": None},
+        ]
+    )
+    assert bus_producer._ROUTE_CACHE == {
+        1: {"line_number": "1", "route_name": "new", "agency_name": "A"},
+        2: {"line_number": "2", "route_name": "N/A", "agency_name": None},
+    }

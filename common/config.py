@@ -16,6 +16,7 @@ load_dotenv()
 # which Kafka and Elasticsearch in Docker do not listen on.
 KAFKA_BOOTSTRAP = os.getenv("KAFKA_BOOTSTRAP", "127.0.0.1:9092")
 ES_URL = os.getenv("ES_URL", "http://127.0.0.1:9200")
+KIBANA_URL = os.getenv("KIBANA_URL", "http://127.0.0.1:5601")
 
 TRANSIT_TOPIC = os.getenv("TRANSIT_TOPIC", "transit.buses")
 CYBER_TOPIC = os.getenv("CYBER_TOPIC", "cyber.threats")

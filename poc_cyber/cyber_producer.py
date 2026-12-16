@@ -1,12 +1,15 @@
 """ThreatFox IOCs (last 24h) -> IP + GeoIP enrichment -> Kafka `cyber.threats`.
 
-One run = one pull, then exit. Requires ABUSECH_AUTH_KEY in `.env`.
+Runs once by default; `--interval N` repeats the pull every N seconds.
+Requires ABUSECH_AUTH_KEY in `.env`.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
+import os
 import re
 import socket
 from typing import Any
@@ -15,7 +18,7 @@ from urllib.parse import urlparse
 import requests
 
 from common import config
-from common.infra import DeliveryReport, http_session, make_producer, setup_logging
+from common.infra import DeliveryReport, http_session, make_producer, run_job, setup_logging
 
 log = logging.getLogger("cyber_producer")
 
@@ -108,8 +111,8 @@ def build_threat_event(
     }
 
 
-def run_producer(max_events: int = 150) -> None:
-    setup_logging()
+def run_producer(max_events: int = 150) -> int:
+    """One pull -> Kafka. Returns the number of events the broker did not acknowledge."""
     if not config.ABUSECH_AUTH_KEY:
         raise SystemExit("Missing ABUSECH_AUTH_KEY in .env (free key: https://auth.abuse.ch/)")
 
@@ -161,9 +164,27 @@ def run_producer(max_events: int = 150) -> None:
         "[OK] Produced %d events to '%s' (skipped without GeoIP: %d, failed: %d)",
         report.delivered, config.CYBER_TOPIC, skipped, report.failed,
     )  # fmt: skip
-    if report.failed:
-        raise SystemExit(1)
+    return report.failed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=float(os.getenv("CYBER_INTERVAL_SEC", "0")),
+        help="seconds between pulls; 0 = pull once and exit (default)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=int(os.getenv("CYBER_LIMIT", "150")),
+        help="max IOCs per pull",
+    )
+    args = parser.parse_args()
+    setup_logging()
+    raise SystemExit(run_job(lambda: run_producer(args.limit), args.interval, log))
 
 
 if __name__ == "__main__":
-    run_producer()
+    main()

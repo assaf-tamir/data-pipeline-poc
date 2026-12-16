@@ -1,20 +1,22 @@
 """OpenBus SIRI vehicle locations -> enriched events -> Kafka `transit.buses`.
 
-One run = one pull of the last ~15 minutes (ending 5 minutes ago, because OpenBus
-ingests with a delay), then exit.
+Each pull reads the last ~15 minutes, ending 5 minutes ago because OpenBus ingests with
+a delay. Runs once by default; `--interval N` repeats the pull every N seconds.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import requests
 
 from common import config
-from common.infra import DeliveryReport, http_session, make_producer, setup_logging
+from common.infra import DeliveryReport, http_session, make_producer, run_job, setup_logging
 
 log = logging.getLogger("bus_producer")
 
@@ -28,30 +30,54 @@ OPERATOR_NAMES = {
 }  # fmt: skip
 
 CONGESTED_BELOW_KMH = 15
+GTFS_BATCH_SIZE = 50
+GTFS_LOOKBACK_DAYS = 7
+
+# line_ref -> route details; kept for the life of the process (lines rarely change).
+_ROUTE_CACHE: dict[int, dict] = {}
+
+
+def cache_latest_routes(routes: list[dict[str, Any]]) -> None:
+    """Caches the first (= newest, the API sorts by date desc) GTFS row of each line."""
+    for route in routes:
+        line_ref = route.get("line_ref")
+        if line_ref is None or line_ref in _ROUTE_CACHE:
+            continue
+        _ROUTE_CACHE[line_ref] = {
+            "line_number": route.get("route_short_name") or str(line_ref),
+            "route_name": route.get("route_long_name") or "N/A",
+            "agency_name": route.get("agency_name"),
+        }
 
 
 def lookup_route_details(session: requests.Session, line_refs: set[int]) -> dict[int, dict]:
-    """line_ref -> {line_number, route_name} from the latest GTFS route of each line."""
-    route_cache: dict[int, dict] = {}
-    log.info("Looking up route details for %d unique lines", len(line_refs))
-    for line_ref in line_refs:
+    """line_ref -> {line_number, route_name, agency_name} from the latest GTFS route.
+
+    Lines are looked up in batches (`line_refs` accepts a comma-separated list) over the
+    last week of GTFS dates, instead of one request per line.
+    """
+    missing = sorted(line_refs - _ROUTE_CACHE.keys())
+    log.info("Route details: %d lines, %d new to look up", len(line_refs), len(missing))
+    date_from = (datetime.now(timezone.utc) - timedelta(days=GTFS_LOOKBACK_DAYS)).date()
+    for start in range(0, len(missing), GTFS_BATCH_SIZE):
+        chunk = missing[start : start + GTFS_BATCH_SIZE]
         try:
             resp = session.get(
                 GTFS_ROUTES_URL,
-                params={"line_refs": line_ref, "order_by": "date desc", "limit": 1},
-                timeout=8,
+                params={
+                    "line_refs": ",".join(map(str, chunk)),
+                    "date_from": date_from.isoformat(),
+                    "order_by": "date desc",
+                    # one row per line per GTFS date, plus headroom
+                    "limit": len(chunk) * (GTFS_LOOKBACK_DAYS + 2),
+                },
+                timeout=60,
             )
-            routes = resp.json() if resp.ok else []
+            resp.raise_for_status()
+            cache_latest_routes(resp.json())
         except (requests.RequestException, ValueError) as exc:
-            log.warning("GTFS lookup failed for line %s: %s", line_ref, exc)
-            continue
-        if routes:
-            route = routes[0]
-            route_cache[line_ref] = {
-                "line_number": route.get("route_short_name") or str(line_ref),
-                "route_name": route.get("route_long_name") or "N/A",
-            }
-    return route_cache
+            log.warning("GTFS lookup failed for %d lines: %s", len(chunk), exc)
+    return {ref: _ROUTE_CACHE[ref] for ref in line_refs if ref in _ROUTE_CACHE}
 
 
 def classify_speed(velocity: float | None) -> str:
@@ -77,7 +103,9 @@ def build_bus_event(bus: dict[str, Any], route_lookup: dict[int, dict]) -> dict[
         "event_id": str(bus.get("id")),
         "timestamp": bus.get("recorded_at_time"),
         "operator_id": op_id,
-        "operator_name": OPERATOR_NAMES.get(op_id, f"Operator_{op_id}"),
+        # Official GTFS agency name first; the local dictionary is only a fallback.
+        "operator_name": route_info.get("agency_name")
+        or OPERATOR_NAMES.get(op_id, f"Operator_{op_id}"),
         "line_number": route_info["line_number"],
         "route_name": route_info["route_name"],
         "vehicle_id": str(bus.get("siri_ride__vehicle_ref") or bus.get("id")),
@@ -87,8 +115,8 @@ def build_bus_event(bus: dict[str, Any], route_lookup: dict[int, dict]) -> dict[
     }
 
 
-def run_producer(limit: int = 150) -> None:
-    setup_logging()
+def run_producer(limit: int = 150) -> int:
+    """One pull -> Kafka. Returns the number of events the broker did not acknowledge."""
     session = http_session()
     producer = make_producer()
     report = DeliveryReport(log)
@@ -131,9 +159,27 @@ def run_producer(limit: int = 150) -> None:
         "[OK] Produced %d events to '%s' (skipped without coordinates: %d, failed: %d)",
         report.delivered, config.TRANSIT_TOPIC, skipped, report.failed,
     )  # fmt: skip
-    if report.failed:
-        raise SystemExit(1)
+    return report.failed
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=float(os.getenv("BUS_INTERVAL_SEC", "0")),
+        help="seconds between pulls; 0 = pull once and exit (default)",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=int(os.getenv("BUS_LIMIT", "150")),
+        help="max GPS pings per pull",
+    )
+    args = parser.parse_args()
+    setup_logging()
+    raise SystemExit(run_job(lambda: run_producer(args.limit), args.interval, log))
 
 
 if __name__ == "__main__":
-    run_producer()
+    main()

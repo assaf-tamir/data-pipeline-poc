@@ -39,9 +39,31 @@
 - חיבור לאינטרנט למשיכת נתונים מהמקורות החיצוניים.
 - מפתח חינמי מ־[auth.abuse.ch](https://auth.abuse.ch/) **רק עבור מסלול הסייבר**. אפשר להתחיל עם מסלול התחבורה ללא מפתח.
 
-### שלבי הרצה
+### הרצה בפקודה אחת (מומלץ)
 
-הריצו את הפקודות מתיקיית השורש של הפרויקט, שבה נמצא `docker-compose.yml`. שירותי התשתית רצים ב־Docker וסקריפטי Python רצים במחשב המקומי.
+כל הצינור רץ ב־Docker, כולל ה־Producers והצרכנים. לא צריך Python במחשב המקומי.
+
+```shell
+docker compose up -d --build                    # מסלול התחבורה
+docker compose --profile cyber up -d --build    # גם מסלול הסייבר (דורש ABUSECH_AUTH_KEY ב־.env)
+```
+
+| שירות | תפקיד |
+| --- | --- |
+| `kafka`, `kafka-ui`, `elasticsearch`, `kibana` | תשתית |
+| `setup` | חד־פעמי: יוצר את האינדקסים, את תצוגות הנתונים ואת שתי המפות ב־Kibana ומסתיים |
+| `bus-producer` | מושך מ־OpenBus כל 60 שניות (`BUS_INTERVAL_SEC`, `BUS_LIMIT`) |
+| `cyber-producer` | מושך מ־ThreatFox כל 15 דקות (`CYBER_INTERVAL_SEC`), רק עם `--profile cyber` |
+| `es-sink` | Kafka → Elasticsearch, עבור המפות החיות |
+| `landing-sink` | Kafka → `data/landing/` כקובצי NDJSON גולמיים, הקלט של שכבת ה־Batch/Bronze |
+
+אחרי כדקה המפות זמינות ב־[Kibana → Maps](http://localhost:5601/app/maps): `Israel Live Buses Map` ו־`POC - Global Cyber Radar`. בדיקת מצב: `docker compose ps`, לוגים: `docker compose logs -f bus-producer es-sink`.
+
+אם פורט 8080 תפוס (למשל על ידי Airflow מקומי), הגדירו ב־`.env` את `KAFKA_UI_PORT=8090`.
+
+### הרצה ידנית (לפיתוח)
+
+הריצו את הפקודות מתיקיית השורש של הפרויקט, שבה נמצא `docker-compose.yml`. כאן שירותי התשתית רצים ב־Docker וסקריפטי Python רצים במחשב המקומי. כדי שהם לא יתנגשו בשירותי הצינור שב־Docker, הפעילו רק את התשתית: `docker compose up -d kafka kafka-ui elasticsearch kibana`.
 
 1. **הקמת סביבה וירטואלית והתקנת תלויות**
 
@@ -113,9 +135,7 @@
 
    - **Kafka UI** — [http://localhost:8080](http://localhost:8080). פתחו את `Topics` ובדקו שהגיעו הודעות ל־`transit.buses` או ל־`cyber.threats`, בהתאם למסלול שהרצתם.
    - **Elasticsearch** — [http://localhost:9200/_cat/indices?v](http://localhost:9200/_cat/indices?v). לאחר הודעת `Committed` בצרכן בדקו את עמודת `docs.count`. הודעות שלא ניתן לאנדקס (JSON שבור, מזהה חסר, שגיאת מיפוי) לא עוצרות את הצרכן ונשלחות לנושא `pipeline.dlq` יחד עם סיבת הכישלון. אם הרצתם מסלול אחד בלבד, האינדקס השני יכול להישאר ריק.
-   - **Kibana** — [http://localhost:5601](http://localhost:5601). ב־**Stack Management → Data Views** צרו שתי תצוגות נתונים, אחת עבור `poc-transit-buses` ואחת עבור `poc-cyber-threats`. בחרו ב־`timestamp` כשדה הזמן בשתיהן. פתחו את **Analytics → Maps**, הגדירו את טווח הזמן ל־`Last 24 hours` וצרו מפה. הוסיפו שכבת **Documents** מתצוגת הנתונים הרצויה ובחרו בשדה המיקום `location`.
-
-צילומי המסך לקוחים מהמפה `Israel Live Buses Map` ומהדשבורד `POC - Global Cyber Radar`. בהתקנה חדשה יש ליצור את המפות ידנית כי קובצי הייצוא של Kibana אינם כלולים בפרויקט. כדי לקבל צבעים כמו בצילומים, הגדירו את צבע הנקודות לפי `traffic_status` בתחבורה ולפי `severity` בסייבר. במפת הסייבר הוסיפו גם שכבת **Clusters** להצגת מספר הרשומות בכל אזור.
+   - **Kibana** — [http://localhost:5601/app/maps](http://localhost:5601/app/maps). הריצו פעם אחת `python setup_kibana.py` (בהרצה ב־Docker השירות `setup` עושה זאת לבד). הסקריפט יוצר את תצוגות הנתונים ואת שתי המפות כקוד: `Israel Live Buses Map` עם צבע לפי `traffic_status`, ו־`POC - Global Cyber Radar` עם צבע לפי `severity` ושכבת Clusters. אין צורך ליצור מפות ידנית.
 
 ### אמינות הצרכן
 
@@ -158,6 +178,7 @@ docker compose stop
 - **תחבורה** — [`bus_producer.py`](poc_transit/bus_producer.py) מבקש מ־OpenBus עד 150 דיווחי מיקום מחלון של 15 דקות שמסתיים חמש דקות לפני ההרצה. הוא משלים פרטי קו מ־GTFS ושמות מפעילים ממילון מקומי, ומדלג על רשומות ללא קואורדינטות. `traffic_status` נגזר מהמהירות בלבד. מהירות אפס או חסרה מסווגת כ־`STOPPED`, מהירות חיובית מתחת ל־15 כ־`CONGESTED` ומהירות של 15 ומעלה כ־`FLOWING`.
 - **סייבר** — [`cyber_producer.py`](poc_cyber/cyber_producer.py) מבקש מ־ThreatFox אינדיקטורים מהיממה האחרונה, ומחלץ כתובות IP מעד 150 רשומות מסוג `ip:port`, `url` או `domain`. הוא שולח עד 100 כתובות ייחודיות ל־ip-api.com ומפרסם רק רשומות שעבורן התקבל מידע גיאוגרפי. השדה `severity` מקבל `HIGH` כשציון הביטחון הוא 85 ומעלה ו־`MEDIUM` אחרת. הסימון `is_cdn_proxy` מבוסס על מילות מפתח בשם ספק האינטרנט.
 - **כתיבה משותפת** — [`es_consumer.py`](es_consumer.py) שולח בקשת Bulk כשהצטברו 50 הודעות או כשחלפו כשתי שניות ויש הודעות ממתינות. כתיבה חוזרת עם אותו מזהה מעדכנת את המסמך הקיים, ולכן מספר המסמכים עשוי להיות קטן ממספר ההודעות שנשלחו.
+- **Landing zone** — [`landing_consumer.py`](landing_consumer.py) שומר כל הודעה כפי שהגיעה לקובץ NDJSON תחת `data/landing/topic=<topic>/dt=<date>/hour=<hour>/`, בקבוצת צרכנים נפרדת מזו של Elasticsearch. הכתיבה אטומית וה־offsets נשמרים רק אחריה, כך ששכבת ה־Bronze תוכל להיבנות מחדש מההיסטוריה הגולמית.
 - **חקר נתונים** — הסקריפטים `explore_*.py` ו־`enrich_*.py` בשתי תיקיות המסלולים שומרים דוגמאות JSON מקומיות. אפשר להריץ אותם בנפרד, והם אינם נדרשים להפעלת צינור הנתונים.
 
 <a id="comparison"></a>
