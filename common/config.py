@@ -55,3 +55,6 @@ DWH_PASSWORD = os.getenv("DWH_PASSWORD", "etl_dev_password")
 LANDING_DIR = os.getenv("LANDING_DIR", "data/landing")
 # How many of the busiest lines (by GPS pings on the day) the daily batch analyses.
 BATCH_MAX_LINES = int(os.getenv("BATCH_MAX_LINES", "60"))
+
+# Subset of the busiest lines to extract stop-level arrival delays for (API volume control).
+BATCH_STOP_MAX_LINES = int(os.getenv("BATCH_STOP_MAX_LINES", "10"))

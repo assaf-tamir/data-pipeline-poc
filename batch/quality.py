@@ -66,6 +66,41 @@ CHECKS = [
               NOT BETWEEN d.full_date AND d.full_date + 1
         """,
     ),
+    Check(
+        "agg_stop_daily counts match fact_ride_stop",
+        """
+        SELECT count(*) FROM dwh.agg_stop_daily a
+        FULL JOIN (
+            SELECT line_key, stop_key,
+                   count(*) AS planned,
+                   count(*) FILTER (WHERE is_observed) AS observed,
+                   count(arrival_delay_min) AS valid_delays
+            FROM dwh.fact_ride_stop WHERE date_key = %(dk)s
+            GROUP BY line_key, stop_key
+        ) f ON f.line_key = a.line_key AND f.stop_key = a.stop_key AND a.date_key = %(dk)s
+        WHERE (a.date_key = %(dk)s OR a.date_key IS NULL)
+          AND (a.planned_stops IS DISTINCT FROM f.planned
+               OR a.observed_stops IS DISTINCT FROM f.observed
+               OR a.valid_delay_stops IS DISTINCT FROM f.valid_delays)
+        """,
+    ),
+    Check(
+        "stop arrival delays within plausible bounds",
+        """
+        SELECT count(*) FROM dwh.fact_ride_stop
+        WHERE date_key = %(dk)s
+          AND arrival_delay_min IS NOT NULL
+          AND arrival_delay_min NOT BETWEEN -30 AND 120
+        """,
+    ),
+    Check(
+        "observed ride stops within GPS distance threshold",
+        """
+        SELECT count(*) FROM dwh.fact_ride_stop
+        WHERE date_key = %(dk)s AND is_observed
+          AND (actual_arrival IS NULL OR gps_distance_m > 200)
+        """,
+    ),
 ]
 
 

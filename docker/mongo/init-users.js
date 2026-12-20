@@ -16,7 +16,7 @@ raw.createUser({
 
 // Every batch query filters by service_date; without these indexes each would be a
 // full collection scan (see docs/performance.md, bonus 9).
-for (const name of ["vehicle_pings", "gtfs_rides", "siri_rides", "gtfs_routes"]) {
+for (const name of ["vehicle_pings", "gtfs_rides", "siri_rides", "gtfs_routes", "gtfs_ride_stops","siri_ride_stops",]) {
   raw.getCollection(name).createIndex({ service_date: 1 });
 }
 raw.vehicle_pings.createIndex({ service_date: 1, line_ref: 1 });
