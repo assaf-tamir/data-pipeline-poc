@@ -178,7 +178,9 @@ def render_operators_and_lines(
                 "avg_duration_delta_min": st.column_config.NumberColumn(
                     "חריגת משך (דק')", format="%.1f"
                 ),
-                "avg_speed_kmh": st.column_config.NumberColumn("מהירות ממוצעת (קמ״ש)", format="%.1f"),
+                "avg_speed_kmh": st.column_config.NumberColumn(
+                    "מהירות ממוצעת (קמ״ש)", format="%.1f"
+                ),
             },
         )
 
@@ -273,7 +275,7 @@ def render_live_tab(operator: str | None) -> None:
                 "<div dir='rtl'>"
                 "<b>מפעיל:</b> {operator_name}<br/>"
                 "<b>קו:</b> {line_number}<br/>"
-                "<b>מהירות:</b> {velocity_kmh} קמ\"ש ({traffic_status})<br/>"
+                '<b>מהירות:</b> {velocity_kmh} קמ"ש ({traffic_status})<br/>'
                 "<b>מסלול:</b> {route_name}"
                 "</div>"
             ),
@@ -301,7 +303,7 @@ def main() -> None:
 
         try:
             dates = load_dates()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             st.error(f"שגיאה בהתחברות ל-PostgreSQL (analyst_ro): {exc}")
             return
 
