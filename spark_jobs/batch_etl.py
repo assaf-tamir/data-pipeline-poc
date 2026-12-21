@@ -43,7 +43,10 @@ PLANNED_SCHEMA = (
     "id long, service_date string, gtfs_route__line_ref int, gtfs_route__operator_ref int, "
     "start_time string, end_time string"
 )
-ACTUAL_SCHEMA = "id long, gtfs_ride_id long, vehicle_ref string, duration_minutes double"
+ACTUAL_SCHEMA = (
+    "id long, gtfs_ride_id long, route_gtfs_ride_id long, "
+    "vehicle_ref string, duration_minutes double"
+)
 ROUTES_SCHEMA = (
     "id long, date string, line_ref int, operator_ref int, agency_name string, "
     "route_short_name string, route_long_name string, route_mkt string, route_direction string"
@@ -125,9 +128,6 @@ ON CONFLICT (line_key) DO UPDATE
       route_mkt = coalesce(EXCLUDED.route_mkt, dwh.dim_line.route_mkt),
       route_direction = coalesce(EXCLUDED.route_direction, dwh.dim_line.route_direction),
       updated_at = now();
-
-DELETE FROM dwh.agg_line_daily WHERE date_key = %(dk)s;
-DELETE FROM dwh.fact_ride WHERE date_key = %(dk)s;
 
 DELETE FROM dwh.agg_stop_daily WHERE date_key = %(dk)s;
 DELETE FROM dwh.fact_ride_stop WHERE date_key = %(dk)s;
