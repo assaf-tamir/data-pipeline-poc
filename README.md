@@ -1,12 +1,16 @@
-# מיפוי תחבורה ציבורית ואיומי סייבר עם Kafka ו־Kibana
+# ניטור תחבורה ציבורית בזמן אמת: תכנון מול ביצוע
 
 פרויקט גמר במסלול Cloud Big Data Engineer ב־Naya College
 
-הפרויקט משווה בין שני אבות־טיפוס לעיבוד נתונים גיאוגרפיים — מיקומי אוטובוסים בישראל מ־OpenBus ואינדיקטורים לאיומי סייבר מ־ThreatFox. אפשר להריץ כל מסלול בנפרד או את שניהם יחד.
+הפרויקט עוקב אחרי אוטובוסים בישראל בזמן אמת ובודק אם הם נוסעים לפי התכנון. הנתונים מגיעים מ־OpenBus (הסדנא לידע ציבורי), שמספק גם את לוח הזמנים המתוכנן (GTFS) וגם את הנסיעות שבוצעו בפועל (SIRI).
 
-בכל הרצה, סקריפט Python מושך נתונים מה־API, מעשיר אותם ושולח אותם ל־Kafka. צרכן משותף קורא את ההודעות וכותב אותן ל־Elasticsearch. את התוצאות אפשר לחקור ב־Kibana.
+- **ערוץ Streaming:** מיקומי האוטובוסים עוברים דרך Kafka אל Elasticsearch ומוצגים על מפה חיה ב־Kibana. Spark Structured Streaming מחשב כל 5 דקות את המהירות הממוצעת של כל קו.
+- **ערוץ Batch:** DAG יומי ב־Airflow אוסף את התכנון ואת הביצוע ל־MongoDB. PySpark מנקה ומחבר ביניהם, שומר Parquet ב־MinIO וטוען Star Schema ל־PostgreSQL. התוצאה: אילו נסיעות מתוכננות לא יצאו, בכמה הנסיעות ארכו יותר מהמתוכנן ובכמה איחרו האוטובוסים לכל תחנה, לפי קו ומפעיל.
+- **דשבורד:** Streamlit בעברית מעל ה־Star Schema (משתמש קריאה בלבד `analyst_ro`) עם מדדי היום, דירוג מפעילים, איחורי תחנות על מפה, מגמות לאורך השבוע ומפה חיה מ־Elasticsearch.
 
-[להוראות ההרצה](#quick-start) · [להשוואת המסלולים](#comparison) · [לארכיטקטורת היעד](#architecture)
+בשלב ה־POC נבנה גם מסלול נוסף, מכ"ם איומי סייבר (ThreatFox), שזמין בערוץ ה־Streaming (`--profile cyber`).
+
+[להוראות ההרצה](#quick-start) · [להשוואת המסלולים](#comparison) · [לארכיטקטורה](#architecture)
 
 ## צילומי מסך מסביבת הפיתוח
 
@@ -303,6 +307,7 @@ LIMIT 10;
 - [x] חיבור ל־APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
 - [x] הקמת `docker-compose.yml` ראשוני (Kafka, Kafka UI, Elasticsearch, Kibana).
 - [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ובניית מפות כקוד ב־Kibana.
+- [x] בחירת מסלול עם השותף: תחבורה ציבורית. האישור מול המרצה מופיע בשלב 6.
 
 ### שלב 2: הרחבת התשתיות ב־Docker Compose
 - [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker), **Apache Airflow** ו־**Streamlit Dashboard**, עם פרופילים, healthchecks ומשתני סביבה ב־`.env`.
@@ -328,4 +333,15 @@ LIMIT 10;
 - [x] **Performance Tuning:** אינדקסים (כולל partial index) וניתוחי `EXPLAIN ANALYZE` ב־[docs/performance.md](docs/performance.md).
 - [x] **Security:** הפרדת Roles והרשאות (`analyst_ro` / `etl_writer` ב־PostgreSQL ו־`analyst` / `etl` ב־MongoDB) ב־[docs/security.md](docs/security.md).
 - [x] חבילת בדיקות מלאה (`pytest` + טסטי PySpark ב־Docker + `ruff` ב־GitHub Actions CI).
+- [ ] **אבן דרך:** אישור הנושא מול ניב, על בסיס הארכיטקטורה והתוצאות שלמעלה.
 - [ ] מצגת והדגמה חיה בכיתה.
+
+---
+
+### איך עובדים על הקוד (Git workflow)
+
+- `main` תמיד במצב שעובד. כל שינוי נעשה ב־branch נפרד ונכנס דרך **Pull Request**.
+- על כל Pull Request רץ CI ([`ci.yml`](.github/workflows/ci.yml)) עם lint, עיצוב, בדיקות יחידה, בדיקות Spark ואימות של `docker-compose.yml`. ממזגים רק כשהכול ירוק.
+- לפני commit מריצים `uv run pytest` ו־`uv run ruff check .`. אחרי `uv run pre-commit install` זה רץ אוטומטית.
+- הקוד, ההערות וה־commits כתובים באנגלית. ה־README בעברית.
+- הסודות נמצאים רק ב־`.env`, שלא נכנס ל־git. ב־`.env.example` יש רק ערכי דוגמה.
