@@ -11,6 +11,7 @@ import pydeck as pdk
 import streamlit as st
 
 from dashboard.data import (
+    STOP_COVERAGE_MIN_RATIO,
     fetch_available_dates,
     fetch_daily_kpis,
     fetch_daily_trends,
@@ -59,7 +60,13 @@ def load_daily_trends(operator: str | None) -> pd.DataFrame:
         return df
     df["date_str"] = df["full_date"].astype(str)
     df["day_type"] = df["is_weekend"].map({True: "סוף שבוע", False: "יום חול"})
-    for col in ("missed_pct", "avg_duration_delta_min", "avg_stop_delay_min", "stop_on_time_pct"):
+    for col in (
+        "missed_pct",
+        "avg_duration_delta_min",
+        "avg_stop_delay_min",
+        "stop_on_time_pct",
+        "stop_coverage_pct",
+    ):
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
     return df
@@ -483,8 +490,11 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
     total_missed = int(trends_df["missed_rides"].sum())
     overall_missed_pct = (100.0 * total_missed / total_planned) if total_planned else 0.0
     valid_stop_days = trends_df.dropna(subset=["avg_stop_delay_min"])
+    stop_weights = valid_stop_days["valid_delay_stops"].astype(float)
     avg_stop_delay = (
-        float(valid_stop_days["avg_stop_delay_min"].mean()) if not valid_stop_days.empty else None
+        float((valid_stop_days["avg_stop_delay_min"] * stop_weights).sum() / stop_weights.sum())
+        if stop_weights.sum() > 0
+        else None
     )
     stop_delay_str = (
         f"\u200e{avg_stop_delay:+.1f}\u200e דק'" if avg_stop_delay is not None else "N/A"
@@ -494,7 +504,23 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
     m1.metric("ימי שירות ב-DWH", f"{len(trends_df)}")
     m2.metric("סה״כ נסיעות מתוכננות", f"{total_planned:,}")
     m3.metric("אחוז נסיעות חסרות (מצטבר)", f"{overall_missed_pct:.2f}%")
-    m4.metric("ממוצע איחור תחנות יומי", stop_delay_str)
+    m4.metric("ממוצע איחור תחנות", stop_delay_str)
+
+    incomplete = trends_df.loc[
+        trends_df["valid_delay_stops"].fillna(0).gt(0) & ~trends_df["stop_data_complete"],
+        "date_str",
+    ].tolist()
+    if incomplete:
+        st.caption(
+            f"כיסוי התחנות של {', '.join(incomplete)} נמוך מ־{STOP_COVERAGE_MIN_RATIO:.0%} "
+            "מהיום הטיפוסי (הנתונים עדיין בעיבוד ב־OpenBus), ולכן הוא אינו נכלל בממוצעי "
+            "האיחור. הריצו את היום מחדש בעוד יומיים."
+        )
+    if int(trends_df["lines_all_days"].max()) > int(trends_df["analyzed_lines"].max()):
+        st.caption(
+            "בכל יום נותחה קבוצת קווים אחרת (הקווים העמוסים של אותו יום), ולכן ההשוואה בין "
+            "ימים היא בקירוב. לקבוצת קווים קבועה הגדירו BATCH_LINE_REFS."
+        )
 
     col_left, col_right = st.columns(2)
     with col_left:
@@ -594,11 +620,13 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
         "date_str",
         "day_name",
         "day_type",
+        "analyzed_lines",
         "planned_rides",
         "executed_rides",
         "missed_rides",
         "missed_pct",
         "avg_duration_delta_min",
+        "stop_coverage_pct",
         "avg_stop_delay_min",
         "stop_on_time_pct",
     ]
@@ -610,6 +638,7 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
             "date_str": st.column_config.TextColumn("תאריך"),
             "day_name": st.column_config.TextColumn("יום"),
             "day_type": st.column_config.TextColumn("סוג יום"),
+            "analyzed_lines": st.column_config.NumberColumn("קווים", format="%d"),
             "planned_rides": st.column_config.NumberColumn("מתוכננות", format="%d"),
             "executed_rides": st.column_config.NumberColumn("בוצעו", format="%d"),
             "missed_rides": st.column_config.NumberColumn("חסרות", format="%d"),
@@ -617,6 +646,7 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
             "avg_duration_delta_min": st.column_config.NumberColumn(
                 "חריגת משך (דק')", format="%.1f"
             ),
+            "stop_coverage_pct": st.column_config.NumberColumn("כיסוי תחנות (%)", format="%.1f%%"),
             "avg_stop_delay_min": st.column_config.NumberColumn("איחור תחנות (דק')", format="%.1f"),
             "stop_on_time_pct": st.column_config.NumberColumn("תחנות בזמן (%)", format="%.1f%%"),
         },

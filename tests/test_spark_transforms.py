@@ -361,6 +361,23 @@ def test_agg_stop_daily_kpis(ride_stops):
     assert s2000.avg_delay_min is None and s2000.on_time_pct is None
 
 
+def test_silver_rides_duplicates_pick_closest_start_not_longest(spark):
+    planned = spark.createDataFrame(
+        [(1, "2026-12-15", 10, 5, "2026-12-15T06:00:00+00:00", "2026-12-15T07:00:00+00:00")],
+        PLANNED_COLS,
+    )
+    actual = spark.createDataFrame(
+        [
+            (301, 1, "bus-a", 65.0, "2026-12-15T06:00:00+00:00"),  # the planned departure
+            (302, 1, "bus-b", 160.0, "2026-12-15T07:30:00+00:00"),  # longer, but a later trip
+            (303, 1, "bus-c", None, "2026-12-15T06:00:00+00:00"),  # no duration: last resort
+        ],
+        ACTUAL_COLS + ", scheduled_start_time string",
+    )
+    (ride,) = tf.silver_rides(planned, actual).collect()
+    assert ride.siri_ride_id == 301 and ride.duration_delta_min == 5.0
+
+
 def test_silver_rides_falls_back_to_route_gtfs_ride_id(spark):
     planned = spark.createDataFrame(
         [

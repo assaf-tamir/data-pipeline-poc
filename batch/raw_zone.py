@@ -56,6 +56,16 @@ def upsert_many(collection: Collection, docs: list[dict[str, Any]]) -> int:
     return len(docs)
 
 
+def replace_day(collection: Collection, day: date, docs: list[dict[str, Any]]) -> int:
+    """Replaces all docs of one service date. Upserts alone would keep docs of a previous run
+    that are no longer in scope (e.g. rides of lines dropped from the analysed set), and
+    Spark reads the whole service date, so they would leak into the results."""
+    removed = collection.delete_many({"service_date": day.isoformat()}).deleted_count
+    if removed:
+        log.info("%s: removed %d docs of the previous run of %s", collection.name, removed, day)
+    return upsert_many(collection, docs)
+
+
 # ---------------------------------------------------------------- landing -> raw pings
 
 
@@ -125,8 +135,21 @@ def top_lines(collection: Collection, day: date, max_lines: int) -> list[int]:
             return []
         source_day = latest["service_date"]
         log.warning("No pings with line_ref on %s; using the busiest lines of %s", day, source_day)
+    return _busiest(collection, [source_day], max_lines)
+
+
+def top_lines_in_window(
+    collection: Collection, last_day: date, days: int, max_lines: int
+) -> list[int]:
+    """The busiest lines over `days` days ending on `last_day`: a stable set for
+    BATCH_LINE_REFS, so every day of a backfill covers the same lines."""
+    service_dates = [(last_day - timedelta(days=i)).isoformat() for i in range(days)]
+    return _busiest(collection, service_dates, max_lines)
+
+
+def _busiest(collection: Collection, service_dates: list[str], max_lines: int) -> list[int]:
     pipeline = [
-        {"$match": {"service_date": source_day, "line_ref": {"$ne": None}}},
+        {"$match": {"service_date": {"$in": service_dates}, "line_ref": {"$ne": None}}},
         {"$group": {"_id": "$line_ref", "pings": {"$sum": 1}}},
         {"$sort": {"pings": -1, "_id": 1}},
         {"$limit": max_lines},

@@ -200,3 +200,57 @@ def test_quality_checks_fail_on_violations():
     results = quality.run_checks(Conn(), DAY)
     assert [v for _, v in results] == expected
     assert len(results) == len(quality.CHECKS)
+
+
+# ---------------------------------------------------------------- extract scope
+
+
+def test_siri_rides_of_plan_keeps_only_rides_of_this_service_day():
+    from batch.cli import siri_rides_of_plan
+
+    rows = [
+        {"id": 1, "gtfs_ride_id": 10, "route_gtfs_ride_id": None},  # today's plan
+        {"id": 2, "gtfs_ride_id": 999, "route_gtfs_ride_id": 11},  # fallback id is today's
+        {"id": 3, "gtfs_ride_id": 20, "route_gtfs_ride_id": 20},  # night tail of the next day
+        {"id": 4, "gtfs_ride_id": None, "route_gtfs_ride_id": None},  # unmatched
+    ]
+    assert [r["id"] for r in siri_rides_of_plan(rows, {10, 11})] == [1, 2]
+
+
+def test_fixed_line_set_overrides_busiest_lines(monkeypatch):
+    from batch import cli
+
+    monkeypatch.setattr(cli.config, "BATCH_LINE_REFS", [7, 3])
+    monkeypatch.setattr(cli.raw_zone, "top_lines", lambda *a: pytest.fail("must not query"))
+    assert cli.analysed_lines(DAY, {"vehicle_pings": None}) == [7, 3]
+
+
+def test_top_lines_in_window_aggregates_all_days():
+    class FakeCollection:
+        def aggregate(self, pipeline):
+            self.pipeline = pipeline
+            return [{"_id": 5}, {"_id": 2}]
+
+    coll = FakeCollection()
+    assert raw_zone.top_lines_in_window(coll, DAY, 3, 2) == [5, 2]
+    match = coll.pipeline[0]["$match"]["service_date"]["$in"]
+    assert match == ["2026-12-15", "2026-12-14", "2026-12-13"]
+
+
+def test_replace_day_drops_docs_of_the_previous_run(monkeypatch):
+    calls = []
+
+    class FakeCollection:
+        name = "gtfs_rides"
+
+        def delete_many(self, query):
+            calls.append(("delete", query))
+
+            class Result:
+                deleted_count = 3
+
+            return Result()
+
+    monkeypatch.setattr(raw_zone, "upsert_many", lambda coll, docs: calls.append(("upsert", docs)))
+    raw_zone.replace_day(FakeCollection(), DAY, [{"_id": 1}])
+    assert calls == [("delete", {"service_date": "2026-12-15"}), ("upsert", [{"_id": 1}])]

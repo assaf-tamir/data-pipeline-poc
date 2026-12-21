@@ -45,7 +45,7 @@ PLANNED_SCHEMA = (
 )
 ACTUAL_SCHEMA = (
     "id long, gtfs_ride_id long, route_gtfs_ride_id long, "
-    "vehicle_ref string, duration_minutes double"
+    "vehicle_ref string, duration_minutes double, scheduled_start_time string"
 )
 ROUTES_SCHEMA = (
     "id long, date string, line_ref int, operator_ref int, agency_name string, "
