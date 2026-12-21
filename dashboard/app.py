@@ -498,6 +498,7 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
 
     col_left, col_right = st.columns(2)
     with col_left:
+        st.markdown("**מגמת אחוז נסיעות חסרות לאורך זמן**")
         missed_chart = (
             alt.Chart(trends_df)
             .mark_line(point=alt.OverlayMarkDef(size=70), color="#ef4444")
@@ -512,11 +513,12 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
                     alt.Tooltip("missed_pct:Q", title="% חסרות", format=".2f"),
                 ],
             )
-            .properties(height=300, title="מגמת אחוז נסיעות חסרות לאורך זמן")
+            .properties(height=300)
         )
         st.altair_chart(missed_chart, use_container_width=True)
 
     with col_right:
+        st.markdown("**מגמת איחור הגעה ממוצע ברמת התחנה**")
         delay_df = trends_df.dropna(subset=["avg_stop_delay_min"])
         if delay_df.empty:
             st.info("אין עדיין נתוני איחור תחנות לגרף המגמה.")
@@ -537,7 +539,7 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
                         alt.Tooltip("valid_delay_stops:Q", title="תצפיות תחנה", format=","),
                     ],
                 )
-                .properties(height=300, title="מגמת איחור הגעה ממוצע ברמת התחנה")
+                .properties(height=300)
             )
             st.altair_chart(delay_chart, use_container_width=True)
 

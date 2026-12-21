@@ -273,6 +273,13 @@ def test_summarize_weekday_vs_weekend() -> None:
             "avg_stop_delay_min": Decimal("18.0"),
         },
         {
+            "is_weekend": False,
+            "planned_rides": 0,
+            "missed_rides": 0,
+            "avg_duration_delta_min": float("nan"),
+            "avg_stop_delay_min": float("nan"),
+        },
+        {
             "is_weekend": True,
             "planned_rides": 1000,
             "missed_rides": 20,
@@ -285,8 +292,8 @@ def test_summarize_weekday_vs_weekend() -> None:
     assert len(summary) == 2
 
     weekday, weekend = summary
-    assert weekday["days"] == 2
-    assert weekday["avg_daily_planned"] == 3500
+    assert weekday["days"] == 3
+    assert weekday["avg_daily_planned"] == 2333
     assert weekday["missed_pct"] == 5.0
     assert weekday["avg_duration_delta_min"] == 15.0
     assert weekday["avg_stop_delay_min"] == 15.0

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from contextlib import closing
 from datetime import date
@@ -429,9 +430,13 @@ def summarize_weekday_vs_weekend(rows: list[dict[str, Any]]) -> list[dict[str, A
             float(r["avg_duration_delta_min"])
             for r in group
             if r.get("avg_duration_delta_min") is not None
+            and not math.isnan(float(r["avg_duration_delta_min"]))
         ]
         stop_delays = [
-            float(r["avg_stop_delay_min"]) for r in group if r.get("avg_stop_delay_min") is not None
+            float(r["avg_stop_delay_min"])
+            for r in group
+            if r.get("avg_stop_delay_min") is not None
+            and not math.isnan(float(r["avg_stop_delay_min"]))
         ]
         summary.append(
             {
