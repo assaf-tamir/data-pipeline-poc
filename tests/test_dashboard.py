@@ -1,0 +1,179 @@
+"""Unit tests for the Streamlit dashboard read-only data layer."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import pytest
+import requests
+
+from dashboard import data
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: dict[str, Any] | None = None) -> None:
+        self.status_code = status_code
+        self._payload = payload or {}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+def test_get_pg_config_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(data, "load_dotenv", lambda: None)
+    for var in (
+        "POSTGRES_HOST",
+        "POSTGRES_PORT",
+        "DWH_DB",
+        "DWH_ANALYST_USER",
+        "DWH_ANALYST_PASSWORD",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    default_cfg = data.get_pg_config()
+    assert default_cfg["host"] == "127.0.0.1"
+    assert default_cfg["port"] == 5434
+    assert default_cfg["dbname"] == "transit_dwh"
+    assert default_cfg["user"] == "analyst_ro"
+
+    monkeypatch.setenv("POSTGRES_HOST", "postgres")
+    monkeypatch.setenv("POSTGRES_PORT", "5432")
+    monkeypatch.setenv("DWH_ANALYST_PASSWORD", "custom_ro_pass")
+
+    override_cfg = data.get_pg_config()
+    assert override_cfg["host"] == "postgres"
+    assert override_cfg["port"] == 5432
+    assert override_cfg["password"] == "custom_ro_pass"
+
+
+def test_status_to_rgb() -> None:
+    assert data.status_to_rgb("FLOWING") == data.STATUS_COLORS_RGB["FLOWING"]
+    assert data.status_to_rgb("congested") == data.STATUS_COLORS_RGB["CONGESTED"]
+    assert data.status_to_rgb("STOPPED") == data.STATUS_COLORS_RGB["STOPPED"]
+    assert data.status_to_rgb(None) == data.DEFAULT_COLOR_RGB
+    assert data.status_to_rgb("UNKNOWN") == data.DEFAULT_COLOR_RGB
+
+
+def test_deduplicate_latest_buses() -> None:
+    hits = [
+        {
+            "vehicle_id": "v1",
+            "operator_name": "דן",
+            "line_number": "63",
+            "velocity_kmh": 35,
+            "traffic_status": "FLOWING",
+            "timestamp": "2026-12-20T12:05:00Z",
+            "location": {"lat": 32.08, "lon": 34.78},
+        },
+        {
+            # Older duplicate for v1 - should be skipped
+            "vehicle_id": "v1",
+            "operator_name": "דן",
+            "line_number": "63",
+            "velocity_kmh": 0,
+            "traffic_status": "STOPPED",
+            "timestamp": "2026-12-20T12:00:00Z",
+            "location": {"lat": 32.07, "lon": 34.77},
+        },
+        {
+            # Missing coordinates - should be dropped
+            "vehicle_id": "v2",
+            "operator_name": "קווים",
+            "location": {},
+        },
+        {
+            "vehicle_id": "v3",
+            "operator_name": "סופרבוס",
+            "line_number": "58",
+            "velocity_kmh": 10,
+            "traffic_status": "CONGESTED",
+            "timestamp": "2026-12-20T12:04:00Z",
+            "location": {"lat": 32.81, "lon": 34.99},
+        },
+    ]
+
+    result = data.deduplicate_latest_buses(hits)
+    assert [row["vehicle_id"] for row in result] == ["v1", "v3"]
+    assert result[0]["velocity_kmh"] == 35
+    assert result[0]["lat"] == 32.08
+    assert result[0]["color"] == data.STATUS_COLORS_RGB["FLOWING"]
+    assert result[1]["color"] == data.STATUS_COLORS_RGB["CONGESTED"]
+
+
+def test_fetch_daily_kpis_empty_and_populated(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_query(sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+        captured["sql"] = sql
+        captured["params"] = params
+        return [{"planned_rides": 100, "executed_rides": 95, "missed_rides": 5, "missed_pct": 5.0}]
+
+    monkeypatch.setattr(data, "query_rows", fake_query)
+    day = date(2026, 12, 15)
+    res = data.fetch_daily_kpis(day, "דן")
+
+    assert res["missed_rides"] == 5
+    assert captured["params"] == (day, "דן", "דן")
+
+    monkeypatch.setattr(data, "query_rows", lambda _sql, _params=None: [])
+    assert data.fetch_daily_kpis(day) == {}
+
+
+def test_fetch_live_buses_filters_and_handles_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent_bodies: list[dict[str, Any]] = []
+
+    def fake_post(url: str, json: dict[str, Any], timeout: int) -> _FakeResponse:
+        assert url == "http://es:9200/poc-transit-buses/_search"
+        assert timeout == 5
+        sent_bodies.append(json)
+        return _FakeResponse(
+            200,
+            {
+                "hits": {
+                    "hits": [
+                        {
+                            "_source": {
+                                "vehicle_id": "v9",
+                                "operator_name": "קווים",
+                                "line_number": "20",
+                                "traffic_status": "STOPPED",
+                                "location": {"lat": 32.1, "lon": 34.8},
+                            }
+                        }
+                    ]
+                }
+            },
+        )
+
+    monkeypatch.setattr(data.requests, "post", fake_post)
+    rows = data.fetch_live_buses(limit=100, operator_name="קווים", es_url="http://es:9200/")
+    assert len(rows) == 1
+    assert sent_bodies[0]["query"] == {"term": {"operator_name": "קווים"}}
+
+    monkeypatch.setattr(data.requests, "post", lambda *_a, **_kw: _FakeResponse(404))
+    assert data.fetch_live_buses(es_url="http://es:9200") == []
+
+    def raise_conn_error(*_a: Any, **_kw: Any) -> Any:
+        raise requests.ConnectionError("ES unreachable")
+
+    monkeypatch.setattr(data.requests, "post", raise_conn_error)
+    assert data.fetch_live_buses(es_url="http://es:9200") == []
+
+
+def test_fetch_live_line_speeds_sorts_desc(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = {
+        "hits": {
+            "hits": [
+                {"_source": {"line_number": "1", "window_end": "2026-12-20T12:05:00Z"}},
+                {"_source": {"line_number": "2", "window_end": "2026-12-20T12:15:00Z"}},
+            ]
+        }
+    }
+    monkeypatch.setattr(data.requests, "post", lambda *_a, **_kw: _FakeResponse(200, payload))
+    rows = data.fetch_live_line_speeds(es_url="http://es:9200")
+    assert [r["line_number"] for r in rows] == ["2", "1"]
