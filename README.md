@@ -4,7 +4,7 @@
 
 הפרויקט עוקב אחרי אוטובוסים בישראל בזמן אמת ובודק אם הם נוסעים לפי התכנון. הנתונים מגיעים מ־OpenBus (הסדנא לידע ציבורי), שמספק גם את לוח הזמנים המתוכנן (GTFS) וגם את הנסיעות שבוצעו בפועל (SIRI).
 
-- **ערוץ Streaming:** מיקומי האוטובוסים עוברים דרך Kafka אל Elasticsearch ומוצגים על מפה חיה ב־Kibana. Spark Structured Streaming מחשב כל 5 דקות את המהירות הממוצעת של כל קו.
+- **ערוץ Streaming:** מיקומי האוטובוסים עוברים דרך Kafka אל Elasticsearch ומוצגים על מפה חיה ב־Kibana. Spark Structured Streaming מחשב מהירות ממוצעת לכל קו בחלונות של 5 דקות. כברירת מחדל, הוא בודק כל 30 שניות אם יש נתונים חדשים ומעדכן את החלונות שהשתנו.
 - **ערוץ Batch:** DAG יומי ב־Airflow אוסף את התכנון ואת הביצוע ל־MongoDB. PySpark מנקה ומחבר ביניהם, שומר Parquet ב־MinIO וטוען Star Schema ל־PostgreSQL. התוצאה: אילו נסיעות מתוכננות לא יצאו, בכמה הנסיעות ארכו יותר מהמתוכנן ובכמה איחרו האוטובוסים לכל תחנה, לפי קו ומפעיל.
 - **דשבורד:** Streamlit בעברית מעל ה־Star Schema (משתמש קריאה בלבד `analyst_ro`) עם מדדי היום, דירוג מפעילים, איחורי תחנות על מפה, מגמות לאורך השבוע ומפה חיה מ־Elasticsearch.
 
@@ -342,6 +342,6 @@ LIMIT 10;
 
 - `main` תמיד במצב שעובד. כל שינוי נעשה ב־branch נפרד ונכנס דרך **Pull Request**.
 - על כל Pull Request רץ CI ([`ci.yml`](.github/workflows/ci.yml)) עם lint, עיצוב, בדיקות יחידה, בדיקות Spark ואימות של `docker-compose.yml`. ממזגים רק כשהכול ירוק.
-- לפני commit מריצים `uv run pytest` ו־`uv run ruff check .`. אחרי `uv run pre-commit install` זה רץ אוטומטית.
+- לפני commit מריצים `uv run pytest` ו־`uv run ruff check .`. אחרי `uv run pre-commit install`, בדיקות Ruff רצות אוטומטית על קובצי Python שנכללים ב־commit. את `pytest` עדיין מריצים בנפרד.
 - הקוד, ההערות וה־commits כתובים באנגלית. ה־README בעברית.
 - הסודות נמצאים רק ב־`.env`, שלא נכנס ל־git. ב־`.env.example` יש רק ערכי דוגמה.
