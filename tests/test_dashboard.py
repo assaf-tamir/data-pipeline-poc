@@ -238,3 +238,62 @@ def test_fetch_stop_delays(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(rows) == 1
     assert "dwh.v_stop_delays" in captured["sql"]
     assert captured["params"] == (day, "סופרבוס", "סופרבוס", 50)
+
+
+def test_fetch_daily_trends(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_query(sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+        captured["sql"] = sql
+        captured["params"] = params
+        return [{"full_date": date(2026, 12, 15), "planned_rides": 3664}]
+
+    monkeypatch.setattr(data, "query_rows", fake_query)
+    rows = data.fetch_daily_trends("סופרבוס")
+
+    assert len(rows) == 1
+    assert "dwh.agg_stop_daily" in captured["sql"]
+    assert captured["params"] == ("סופרבוס", "סופרבוס", "סופרבוס", "סופרבוס")
+
+
+def test_summarize_weekday_vs_weekend() -> None:
+    rows = [
+        {
+            "is_weekend": False,
+            "planned_rides": 3000,
+            "missed_rides": 150,
+            "avg_duration_delta_min": Decimal("14.0"),
+            "avg_stop_delay_min": Decimal("12.0"),
+        },
+        {
+            "is_weekend": False,
+            "planned_rides": 4000,
+            "missed_rides": 200,
+            "avg_duration_delta_min": Decimal("16.0"),
+            "avg_stop_delay_min": Decimal("18.0"),
+        },
+        {
+            "is_weekend": True,
+            "planned_rides": 1000,
+            "missed_rides": 20,
+            "avg_duration_delta_min": Decimal("6.0"),
+            "avg_stop_delay_min": None,
+        },
+    ]
+
+    summary = data.summarize_weekday_vs_weekend(rows)
+    assert len(summary) == 2
+
+    weekday, weekend = summary
+    assert weekday["days"] == 2
+    assert weekday["avg_daily_planned"] == 3500
+    assert weekday["missed_pct"] == 5.0
+    assert weekday["avg_duration_delta_min"] == 15.0
+    assert weekday["avg_stop_delay_min"] == 15.0
+
+    assert weekend["days"] == 1
+    assert weekend["avg_daily_planned"] == 1000
+    assert weekend["missed_pct"] == 2.0
+    assert weekend["avg_stop_delay_min"] is None
+
+    assert data.summarize_weekday_vs_weekend([]) == []
