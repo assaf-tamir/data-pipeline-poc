@@ -120,6 +120,9 @@ def test_fetch_daily_kpis_empty_and_populated(monkeypatch: pytest.MonkeyPatch) -
 
     assert res["missed_rides"] == 5
     assert captured["params"] == (day, "דן", "דן")
+    # Same ride-weighted formula as the daily trends, so both tabs show the same number.
+    assert data.WEIGHTED_DURATION_DELTA_SQL in captured["sql"]
+    assert "AVG(a.avg_duration_delta_min)" not in captured["sql"]
 
     monkeypatch.setattr(data, "query_rows", lambda _sql, _params=None: [])
     assert data.fetch_daily_kpis(day) == {}
@@ -246,13 +249,34 @@ def test_fetch_daily_trends(monkeypatch: pytest.MonkeyPatch) -> None:
     def fake_query(sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
         captured["sql"] = sql
         captured["params"] = params
-        return [{"full_date": date(2026, 12, 15), "planned_rides": 3664}]
+        return [
+            {
+                "full_date": date(2026, 12, 15),
+                "planned_rides": 3664,
+                "stop_coverage_pct": Decimal("41.0"),
+                "avg_stop_delay_min": Decimal("10.2"),
+                "stop_on_time_pct": Decimal("40.0"),
+            },
+            {
+                "full_date": date(2026, 12, 20),
+                "planned_rides": 4004,
+                "stop_coverage_pct": Decimal("8.0"),
+                "avg_stop_delay_min": Decimal("-1.7"),
+                "stop_on_time_pct": Decimal("60.0"),
+            },
+        ]
 
     monkeypatch.setattr(data, "query_rows", fake_query)
     rows = data.fetch_daily_trends("סופרבוס")
 
-    assert len(rows) == 1
+    assert len(rows) == 2
     assert "dwh.agg_stop_daily" in captured["sql"]
+    assert "analyzed_lines" in captured["sql"]
+    complete, incomplete = rows
+    assert complete["stop_data_complete"] and complete["avg_stop_delay_min"] == Decimal("10.2")
+    # Stop data still being processed by OpenBus is left out instead of showing -1.7 min.
+    assert not incomplete["stop_data_complete"]
+    assert incomplete["avg_stop_delay_min"] is None and incomplete["stop_on_time_pct"] is None
     assert captured["params"] == ("סופרבוס", "סופרבוס", "סופרבוס", "סופרבוס")
 
 
@@ -261,28 +285,36 @@ def test_summarize_weekday_vs_weekend() -> None:
         {
             "is_weekend": False,
             "planned_rides": 3000,
+            "executed_rides": 2850,
             "missed_rides": 150,
+            "valid_delay_stops": 100,
             "avg_duration_delta_min": Decimal("14.0"),
             "avg_stop_delay_min": Decimal("12.0"),
         },
         {
             "is_weekend": False,
             "planned_rides": 4000,
+            "executed_rides": 3800,
             "missed_rides": 200,
+            "valid_delay_stops": 300,
             "avg_duration_delta_min": Decimal("16.0"),
             "avg_stop_delay_min": Decimal("18.0"),
         },
         {
             "is_weekend": False,
             "planned_rides": 0,
+            "executed_rides": 0,
             "missed_rides": 0,
+            "valid_delay_stops": 0,
             "avg_duration_delta_min": float("nan"),
             "avg_stop_delay_min": float("nan"),
         },
         {
             "is_weekend": True,
             "planned_rides": 1000,
+            "executed_rides": 980,
             "missed_rides": 20,
+            "valid_delay_stops": 0,
             "avg_duration_delta_min": Decimal("6.0"),
             "avg_stop_delay_min": None,
         },
@@ -295,8 +327,9 @@ def test_summarize_weekday_vs_weekend() -> None:
     assert weekday["days"] == 3
     assert weekday["avg_daily_planned"] == 2333
     assert weekday["missed_pct"] == 5.0
-    assert weekday["avg_duration_delta_min"] == 15.0
-    assert weekday["avg_stop_delay_min"] == 15.0
+    # Weighted by executed rides / valid stop observations, not a mean of daily means.
+    assert weekday["avg_duration_delta_min"] == 15.1
+    assert weekday["avg_stop_delay_min"] == 16.5
 
     assert weekend["days"] == 1
     assert weekend["avg_daily_planned"] == 1000

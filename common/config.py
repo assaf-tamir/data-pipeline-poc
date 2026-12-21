@@ -56,5 +56,9 @@ LANDING_DIR = os.getenv("LANDING_DIR", "data/landing")
 # How many of the busiest lines (by GPS pings on the day) the daily batch analyses.
 BATCH_MAX_LINES = int(os.getenv("BATCH_MAX_LINES", "60"))
 
-# Subset of the busiest lines to extract stop-level arrival delays for (API volume control).
+# Optional fixed line set, e.g. "10001,10002". Day-over-day trends are only comparable when
+# every day covers the same lines; otherwise each day uses its own busiest lines.
+BATCH_LINE_REFS = [int(x) for x in os.getenv("BATCH_LINE_REFS", "").split(",") if x.strip()]
+
+# Subset of the analysed lines to extract stop-level arrival delays for (API volume control).
 BATCH_STOP_MAX_LINES = int(os.getenv("BATCH_STOP_MAX_LINES", "10"))

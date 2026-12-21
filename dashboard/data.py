@@ -20,6 +20,21 @@ STATUS_COLORS_RGB: dict[str, list[int]] = {
 }
 DEFAULT_COLOR_RGB: list[int] = [148, 163, 184, 180]
 
+# OpenBus Stride fills the nearest GPS point of each SIRI stop with a lag of a few days. A day
+# whose observed share of planned stops is below this is still incomplete (e.g. 2026-12-20 was
+# at ~8% the morning after), so its stop delay is not comparable and is left out of averages.
+MIN_STOP_COVERAGE_PCT = float(os.getenv("MIN_STOP_COVERAGE_PCT", "20"))
+
+# Ride-weighted average of the per-line duration deltas; the KPI tiles and the daily trends
+# must use the same formula or they show different numbers for the same day.
+WEIGHTED_DURATION_DELTA_SQL = """
+    round(
+        sum(a.avg_duration_delta_min * a.executed_rides)
+        / nullif(sum(a.executed_rides) FILTER (WHERE a.avg_duration_delta_min IS NOT NULL), 0),
+        1
+    )
+"""
+
 
 def get_pg_config() -> dict[str, Any]:
     """Return PostgreSQL connection settings for the read-only analyst_ro role."""
@@ -68,7 +83,7 @@ def fetch_daily_kpis(
     operator_name: str | None = None,
 ) -> dict[str, Any]:
     """Return top-level daily KPIs, optionally filtered by operator."""
-    sql = """
+    sql = f"""
         SELECT
             COALESCE(SUM(a.planned_rides), 0) AS planned_rides,
             COALESCE(SUM(a.executed_rides), 0) AS executed_rides,
@@ -78,7 +93,7 @@ def fetch_daily_kpis(
                 / NULLIF(SUM(a.planned_rides), 0),
                 2
             ) AS missed_pct,
-            ROUND(AVG(a.avg_duration_delta_min), 1) AS avg_duration_delta_min,
+            {WEIGHTED_DURATION_DELTA_SQL} AS avg_duration_delta_min,
             COUNT(DISTINCT a.line_key) AS analyzed_lines
         FROM dwh.agg_line_daily a
         JOIN dwh.dim_date d USING (date_key)
@@ -345,25 +360,17 @@ def fetch_stop_delays(
 
 def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]:
     """Return multi-day ride and stop-delay KPIs across all loaded service dates."""
-    sql = """
+    sql = f"""
         WITH line_daily AS (
             SELECT a.date_key,
+                   count(DISTINCT a.line_key)::int AS analyzed_lines,
                    sum(a.planned_rides)::int AS planned_rides,
                    sum(a.executed_rides)::int AS executed_rides,
                    sum(a.missed_rides)::int AS missed_rides,
                    round(
                        100.0 * sum(a.missed_rides) / nullif(sum(a.planned_rides), 0), 2
                    ) AS missed_pct,
-                   round(
-                       sum(a.avg_duration_delta_min * a.executed_rides)
-                       / nullif(
-                           sum(a.executed_rides) FILTER (
-                               WHERE a.avg_duration_delta_min IS NOT NULL
-                           ),
-                           0
-                       ),
-                       1
-                   ) AS avg_duration_delta_min
+                   {WEIGHTED_DURATION_DELTA_SQL} AS avg_duration_delta_min
             FROM dwh.agg_line_daily a
             JOIN dwh.dim_operator o USING (operator_key)
             WHERE (%s IS NULL OR o.operator_name = %s)
@@ -371,6 +378,9 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
         ),
         stop_daily AS (
             SELECT s.date_key,
+                   round(
+                       100.0 * sum(s.observed_stops) / nullif(sum(s.planned_stops), 0), 1
+                   ) AS stop_coverage_pct,
                    sum(s.valid_delay_stops)::int AS valid_delay_stops,
                    round(
                        sum(s.avg_delay_min * s.valid_delay_stops)
@@ -396,11 +406,13 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
         SELECT d.full_date,
                d.day_name,
                d.is_weekend,
+               l.analyzed_lines,
                l.planned_rides,
                l.executed_rides,
                l.missed_rides,
                l.missed_pct,
                l.avg_duration_delta_min,
+               st.stop_coverage_pct,
                coalesce(st.valid_delay_stops, 0) AS valid_delay_stops,
                st.avg_stop_delay_min,
                st.stop_on_time_pct
@@ -409,7 +421,30 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
         LEFT JOIN stop_daily st USING (date_key)
         ORDER BY d.full_date
     """
-    return query_rows(sql, (operator_name, operator_name, operator_name, operator_name))
+    rows = query_rows(sql, (operator_name, operator_name, operator_name, operator_name))
+    return [mask_incomplete_stop_days(row) for row in rows]
+
+
+def mask_incomplete_stop_days(row: dict[str, Any]) -> dict[str, Any]:
+    """Blank out stop KPIs of a day whose stop data OpenBus has not finished processing."""
+    coverage = row.get("stop_coverage_pct")
+    complete = coverage is not None and float(coverage) >= MIN_STOP_COVERAGE_PCT
+    row["stop_data_complete"] = complete
+    if not complete:
+        row["avg_stop_delay_min"] = None
+        row["stop_on_time_pct"] = None
+    return row
+
+
+def _weighted_mean(rows: list[dict[str, Any]], value: str, weight: str) -> float | None:
+    total = weighted = 0.0
+    for r in rows:
+        v, w = r.get(value), r.get(weight)
+        if v is None or w is None or math.isnan(float(v)) or math.isnan(float(w)):
+            continue
+        total += float(w)
+        weighted += float(v) * float(w)
+    return round(weighted / total, 1) if total else None
 
 
 def summarize_weekday_vs_weekend(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -426,27 +461,18 @@ def summarize_weekday_vs_weekend(rows: list[dict[str, Any]]) -> list[dict[str, A
         days = len(group)
         planned = sum(int(r.get("planned_rides") or 0) for r in group)
         missed = sum(int(r.get("missed_rides") or 0) for r in group)
-        deltas = [
-            float(r["avg_duration_delta_min"])
-            for r in group
-            if r.get("avg_duration_delta_min") is not None
-            and not math.isnan(float(r["avg_duration_delta_min"]))
-        ]
-        stop_delays = [
-            float(r["avg_stop_delay_min"])
-            for r in group
-            if r.get("avg_stop_delay_min") is not None
-            and not math.isnan(float(r["avg_stop_delay_min"]))
-        ]
+        # Weighted by volume: a 1,500-ride Friday must not count as much as a 4,600-ride Sunday.
         summary.append(
             {
                 "period_type": label,
                 "days": days,
                 "avg_daily_planned": round(planned / days),
                 "missed_pct": round(100.0 * missed / planned, 2) if planned else 0.0,
-                "avg_duration_delta_min": round(sum(deltas) / len(deltas), 1) if deltas else None,
-                "avg_stop_delay_min": (
-                    round(sum(stop_delays) / len(stop_delays), 1) if stop_delays else None
+                "avg_duration_delta_min": _weighted_mean(
+                    group, "avg_duration_delta_min", "executed_rides"
+                ),
+                "avg_stop_delay_min": _weighted_mean(
+                    group, "avg_stop_delay_min", "valid_delay_stops"
                 ),
             }
         )
