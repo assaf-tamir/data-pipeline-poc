@@ -200,14 +200,16 @@ docker compose stop
 
 ## 3. הארכיטקטורה המלאה (ממומשת)
 
-כל רכיבי ארכיטקטורת היעד ממומשים ורצים מקומית ב־Docker Compose. הפרויקט ממשיך במסלול התחבורה הציבורית, ונבנה בו ניתוח של **תכנון מול ביצוע**: נסיעות שתוכננו ב־GTFS והשוואתן לנסיעות שבוצעו בפועל לפי SIRI.
+כל רכיבי ארכיטקטורת היעד ממומשים ורצים מקומית ב־Docker Compose (ארכיטקטורת Lambda: נתיב Streaming בזמן אמת ונתיב Batch יומי). הפרויקט מתמקד במסלול התחבורה הציבורית ומבצע ניתוח **תכנון מול ביצוע** בשתי רמות פירוט:
+- **רמת נסיעה וקו:** השוואת נסיעות מתוכננות (`GTFS`) מול נסיעות שבוצעו בפועל (`SIRI`), כולל חישוב אחוז נסיעות חסרות וחריגת משך נסיעה.
+- **רמת תחנה:** חישוב איחור הגעה בפועל לכל תחנה (`gtfs_ride_stops` מול `siri_ride_stops`), אחוזון `P90` ושיעור עמידה בזמנים (עד 5 דק' איחור).
 
 ```mermaid
 flowchart LR
     subgraph sources["OpenBus Stride API"]
         SIRI[SIRI vehicle locations]
-        PLAN[GTFS rides + routes = plan]
-        ACT[SIRI rides = actual]
+        PLAN[GTFS rides + stops + routes]
+        ACT[SIRI rides + stops]
     end
 
     subgraph streaming["Streaming path"]
@@ -220,14 +222,19 @@ flowchart LR
         ES --> Kibana[Kibana maps + logs]
     end
 
-    subgraph batch["Batch path - Airflow DAG, daily"]
+    subgraph batch["Batch path - Airflow DAG, daily at 07:00 IST"]
         Land --> Mongo[(MongoDB raw zone)]
         PLAN --> Mongo
         ACT --> Mongo
         Mongo --> SparkB[PySpark batch ETL]
-        SparkB --> MinIO[(MinIO lake<br/>Parquet by date/operator)]
-        SparkB --> PG[(PostgreSQL<br/>star schema)]
-        PG --> DQ[data quality checks]
+        SparkB --> MinIO[(MinIO lake<br/>Parquet silver/gold)]
+        SparkB --> PG[(PostgreSQL<br/>star schema + views)]
+        PG --> DQ[8 data quality checks]
+    end
+
+    subgraph bi["Analytics & BI"]
+        PG -->|analyst_ro| Dash[Streamlit Dashboard<br/>5 tabs + PyDeck maps]
+        ES --> Dash
     end
 
     SIRI --> Prod
@@ -235,103 +242,90 @@ flowchart LR
 
 | שכבה | רכיב | קוד |
 | --- | --- | --- |
-| Ingestion | Producer ל־Kafka, שולף כל דקה | [`poc_transit/bus_producer.py`](poc_transit/bus_producer.py) |
-| Streaming | צרכן Python ל־Elasticsearch עם DLQ | [`es_consumer.py`](es_consumer.py) |
-| Streaming | Spark Structured Streaming: חלונות של 5 דקות לכל קו, עם watermark | [`spark_jobs/streaming_line_speed.py`](spark_jobs/streaming_line_speed.py) |
-| Landing | צרכן שכותב NDJSON גולמי, הקלט של ה־Batch | [`landing_consumer.py`](landing_consumer.py) |
-| Raw zone | MongoDB: נקודות GPS, נסיעות מתוכננות, נסיעות בפועל, קווים | [`batch/`](batch/) |
-| Batch ETL | PySpark: Mongo ← Silver/Gold ב־MinIO ← Star Schema ב־Postgres | [`spark_jobs/batch_etl.py`](spark_jobs/batch_etl.py) |
-| DWH | `dim_date`, `dim_operator`, `dim_line`, `fact_ride`, `agg_line_daily` + views | [`dwh_schema.sql`](docker/postgres/sql/dwh_schema.sql) |
-| Orchestration | Airflow DAG יומי: `load_pings → extract → spark_batch_etl → data_quality` | [`dags/transit_daily_batch.py`](dags/transit_daily_batch.py) |
-| Logs | לוגים של שירותי הצינור נשלחים ל־Elasticsearch (`pipeline-logs`) | [`common/es_logging.py`](common/es_logging.py) |
+| Ingestion | Producer ל־Kafka, שולף כל דקה מ־OpenBus | [`poc_transit/bus_producer.py`](poc_transit/bus_producer.py) |
+| Streaming | צרכן ל־Elasticsearch (at-least-once + DLQ) ו־Spark Structured Streaming לחלונות של 5 דקות | [`es_consumer.py`](es_consumer.py), [`spark_jobs/streaming_line_speed.py`](spark_jobs/streaming_line_speed.py) |
+| Landing | צרכן שכותב NDJSON גולמי ומחולק לפי תאריך ושעה כקלט ל־Batch | [`landing_consumer.py`](landing_consumer.py) |
+| Raw zone | MongoDB: נקודות GPS, נסיעות ולוחות זמנים לתחנות (`GTFS`/`SIRI`) ומטא־דאטה של קווים | [`batch/openbus.py`](batch/openbus.py), [`batch/raw_zone.py`](batch/raw_zone.py) |
+| Silver & Gold | PySpark Batch ETL → MinIO Parquet + מיזוג אטומי ל־Star Schema ב־PostgreSQL (`dim_stop`, `fact_ride`, `fact_ride_stop`, `agg_line_daily`, `agg_stop_daily`, `v_stop_delays`) | [`spark_jobs/transforms.py`](spark_jobs/transforms.py), [`spark_jobs/batch_etl.py`](spark_jobs/batch_etl.py) |
+| Orchestration & DQ | Airflow DAG יומי (`07:00` שעון ישראל): `load_pings → extract_plan_actual → spark_batch_etl → data_quality` (8 בדיקות איכות) | [`dags/transit_daily_batch.py`](dags/transit_daily_batch.py), [`batch/quality.py`](batch/quality.py) |
+| BI Dashboard | דשבורד Streamlit בעברית (RTL) עם 5 טאבים: מפעילים וקווים, איחורי תחנות במפת PyDeck, מגמות רב־יומיות (ימי חול מול סופ״ש), פילוח שעתי ומפה חיה | [`dashboard/app.py`](dashboard/app.py), [`dashboard/data.py`](dashboard/data.py) |
+| Logs | לוגים מכל שירותי הצינור נשלחים ל־Elasticsearch (`pipeline-logs`) | [`common/es_logging.py`](common/es_logging.py) |
 
-### הרצת שכבת ה־Batch וה־Spark
+### הרצת שכבת ה־Batch, ה־Spark והדשבורד
 
 ```shell
 docker compose --profile batch --profile spark up -d --build
 ```
 
-| ממשק | כתובת | משתמש |
+| ממשק | כתובת | משתמש / הערות |
 | --- | --- | --- |
+| **Streamlit Dashboard** | http://localhost:8501 | מתחבר ל־PostgreSQL כ־`analyst_ro` (קריאה בלבד) ול־Elasticsearch |
 | Airflow | http://localhost:8088 | `admin` / `admin` |
-| Spark Master UI | http://localhost:8082 | |
+| Spark Master UI | http://localhost:8082 | ניטור ריצות Batch ו־Streaming |
 | MinIO Console | http://localhost:9001 | `minioadmin` / `minioadmin` |
+| Kibana | http://localhost:5601 | מפות חיות ולוגים (`pipeline-logs`) |
 | PostgreSQL | `localhost:5434`, DB `transit_dwh` | `analyst_ro` (קריאה בלבד) / `etl_writer` |
 | MongoDB | `localhost:27018`, DB `transit_raw` | `analyst` (קריאה בלבד) / `etl` |
 
-ה־DAG רץ כל יום ב־03:00 שעון ישראל על היום שהסתיים. להרצה ידנית של יום מסוים: ב־Airflow לחצו **Trigger DAG w/ config** והזינו `{"service_date": "2026-12-15"}`. כל המשימות אידמפוטנטיות, כך שאפשר להריץ יום שוב בבטחה. הסיסמאות הן ערכי ברירת מחדל לפיתוח בלבד וניתנות לשינוי ב־`.env`.
+ה־DAG רץ אוטומטית כל יום ב־**07:00 שעון ישראל** עבור יום השירות שהסתיים (לאחר סיום גלישת הלילה ותהליך השידוך הלילי ב־OpenBus). להרצה ידנית או Backfill של תאריך מסוים, לחצו **Trigger DAG w/ config** והזינו `{"service_date": "2026-12-15"}`. כל המשימות אידמפוטנטיות, כך שניתן להריץ מחדש כל יום בבטחה.
 
-דוגמה לשאילתה על התוצאות:
+### דוגמאות שאילתות על ה־DWH (`analyst_ro`)
 
 ```sql
+-- דירוג מפעילים יומי (נסיעות חסרות וחריגת משך)
 SELECT operator_name, planned_rides, missed_rides, missed_pct, avg_duration_delta_min
-FROM dwh.v_operator_daily WHERE full_date = '2026-12-15' ORDER BY missed_pct DESC;
+FROM dwh.v_operator_daily
+WHERE full_date = '2026-12-15'
+ORDER BY missed_pct DESC;
+
+-- התחנות בעלות איחור ההגעה הממוצע הגבוה ביותר
+SELECT operator_name, line_number, stop_name, city, avg_delay_min, p90_delay_min, on_time_pct
+FROM dwh.v_stop_delays
+WHERE full_date = '2026-12-15'
+ORDER BY avg_delay_min DESC
+LIMIT 10;
 ```
 
-ההחלטות התכנוניות מתועדות ב־[NOTES.md](NOTES.md), הביצועים ב־[docs/performance.md](docs/performance.md) וההרשאות ב־[docs/security.md](docs/security.md).
+### אתגרי נתוני אמת שטופלו בפרויקט (OpenBus Stride)
+
+- **זנב לילה ותזמון ריצה:** יום שירות בתחבורה הציבורית בישראל גולש עד ~04:00 בבוקר, ותהליך השידוך הלילי של OpenBus מסתיים לפנות בוקר — לכן ה־DAG תוזמן ל־`07:00` שעון ישראל ונסיעות לילה משויכות נכון ליום השירות.
+- **Fallback לשידוך `route_gtfs_ride_id`:** במהלך Backfill שבועי (`2026-12-13`–`2026-12-19`) התגלה שביום ראשון `2026-12-13` השדה `journey_gtfs_ride_id` במקור הוסט ביום קדימה (מה שגרם ל־`96.37%` נסיעות חסרות שגויות). נוספה ב־PySpark וב־Extractor לוגיקת Fallback ל־`route_gtfs_ride_id` כאשר המזהה הראשי אינו קיים בלוח הזמנים של היום — שהחזירה את היום ל־`4.51%` נסיעות חסרות, בעקביות מלאה עם שאר ימי החול.
+- **סינון חריגים (Outliers):** חריגות משך קיצוניות ואיחורי תחנה מחוץ לטווח `[-30, 120]` דק' או מעל מרחק GPS של `200m` מהתחנה מסומנים ומסוננים מהממוצעים ונבדקים אוטומטית ב־8 בדיקות האיכות.
+
+ההחלטות התכנוניות מתועדות ב־[NOTES.md](NOTES.md), הביצועים ב־[docs/performance.md](docs/performance.md), והאבטחה ב־[docs/security.md](docs/security.md).
 
 ---
 
-## 4. מפת דרכים (Project Roadmap)
+## 4. מפת דרכים (סטטוס הפרויקט)
 
-### שלב 1: חקר נתונים ואב-טיפוס (POC)
+### שלב 1: חקר נתונים ואב־טיפוס (POC)
 - [x] הקמת מבנה פרויקט, סביבה וירטואלית (`.venv`) ואבטחת מפתחות (`.env`, `.gitignore`).
-- [x] חיבור ל-APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
+- [x] חיבור ל־APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
 - [x] הקמת `docker-compose.yml` ראשוני (Kafka, Kafka UI, Elasticsearch, Kibana).
-- [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ומזהי מסמכים קבועים, ובניית מפות ב־Kibana.
-- [ ] **אבן דרך:** אישור הנושא הנבחר מול השותף והמרצה (העבודה נעשתה במסלול התחבורה).
+- [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ובניית מפות כקוד ב־Kibana.
 
-### שלב 2: הרחבת התשתיות ב-Docker Compose
-- [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker) ו־**Apache Airflow**, בפרופילים `batch` ו־`spark`.
-- [x] Volumes קבועים, רשת משותפת, healthchecks ומשתני סביבה ב־`.env`.
-- [x] Bucket ב־MinIO בשם `lake`, עם האזורים `silver/` ו־`gold/` כתיקיות. האזור הגולמי (raw) נמצא ב־MongoDB לפי התכנון.
+### שלב 2: הרחבת התשתיות ב־Docker Compose
+- [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker), **Apache Airflow** ו־**Streamlit Dashboard**, עם פרופילים, healthchecks ומשתני סביבה ב־`.env`.
+- [x] Bucket ב־MinIO לשכבות `silver`/`gold` ואזור גולמי (`raw`) ב־MongoDB.
 
-### שלב 3: Streaming ב-Spark
+### שלב 3: Streaming ב־Spark
 - [x] **Spark Structured Streaming** שקורא ישירות מ־Kafka.
-- [x] אגרגציות בחלונות זמן: מספר נקודות, מהירות ממוצעת ושיעור עצירות לכל קו ב־5 דקות, עם watermark.
-- [x] כתיבת התוצאות ל־**Elasticsearch** (`poc-transit-line-speed`).
-- שינוי מהתכנון: הצרכן הפייתוני **לא הוחלף** אלא נשאר לאינדוקס של כל אירוע, עם DLQ ושגיאות לכל מסמך. Spark משמש למה שהוא טוב בו, אגרגציה עם state. ההסבר ב־[NOTES.md](NOTES.md).
+- [x] אגרגציות בחלונות זמן של 5 דקות לכל קו (מספר נקודות, מהירות ממוצעת ושיעור עצירות) הנכתבות ל־**Elasticsearch** (`poc-transit-line-speed`).
 
-### שלב 4: ערוץ ה-Batch והאחסון (MongoDB → Spark → MinIO & PostgreSQL)
-- [x] קליטת JSON גולמי ל־**MongoDB**: נקודות GPS מה־landing zone, ותכנון, ביצוע וקווים מ־OpenBus.
-- [x] **PySpark Batch ETL**: ניקוי, הסרת כפילויות, join של תכנון וביצוע וזיהוי ערכים חריגים.
-  - [x] **Parquet מחולק** ב־MinIO: `silver/vehicle_pings` לפי `service_date/operator_ref`, `silver/rides` ו־`gold/agg_line_daily` לפי `service_date`.
-  - [x] **Star Schema** ב־**PostgreSQL**, נטען דרך טבלאות staging ומיזוג SQL בטרנזקציה אחת.
+### שלב 4: ערוץ ה־Batch והמחסן (Star Schema)
+- [x] קליטת JSON גולמי ל־**MongoDB**: נקודות GPS מה־landing zone, ונסיעות, תחנות וקווים מ־OpenBus (`GTFS`/`SIRI`).
+- [x] **PySpark Batch ETL**: ניקוי, הסרת כפילויות, Join של תכנון מול ביצוע (כולל Fallback ל־`route_gtfs_ride_id`), חישוב איחורי הגעה ברמת התחנה וזיהוי חריגים.
+- [x] **אגם נתונים** ב־MinIO (Parquet מחולק לפי `service_date` / `operator_ref`) ו־**Star Schema** ב־PostgreSQL (`dim_date`, `dim_operator`, `dim_line`, `dim_stop`, `fact_ride`, `fact_ride_stop`, `agg_line_daily`, `agg_stop_daily`, ו־Views אנליטיים).
 
-### שלב 5: תזמון ואורקסטרציה עם Apache Airflow
-- [x] **Airflow DAG** יומי: משיכת נתונים, Spark Job ובדיקות איכות נתונים (Data Quality Checks) שמכשילות את הריצה כשיש בעיה.
+### שלב 5: תזמור, איכות נתונים ו־Backfill היסטורי
+- [x] **Airflow DAG** יומי עם `pool`, ניסיונות חוזרים ופרמטר `service_date` אידמפוטנטי.
+- [x] **8 בדיקות איכות נתונים** אוטומטיות (נסיעות ותחנות) שמכשילות את הריצה בכל הפרה.
+- [x] **Backfill היסטורי לשבוע שלם** (`2026-12-13`–`2026-12-19`, מעל `21,600` נסיעות מתוכננות).
 
-### שלב 6: בונוסים, תיעוד והגשה (Success Criteria)
-- [x] **בונוס 8 (ELK & Logs):** לוגים של כל שירותי הצינור ב־Kibana (`pipeline-logs`), מפות כקוד ואינדקס של אגרגציות Spark.
-- [x] **בונוס 9 (Performance Tuning):** אינדקסים, כולל partial index, ו־`EXPLAIN ANALYZE` ו־`explain()` עם ובלי אינדקס: [docs/performance.md](docs/performance.md).
-- [x] **בונוס 10 (Security):** Roles והרשאות (קריאה בלבד / ETL) ב־PostgreSQL וב־MongoDB, נבדקו בפועל: [docs/security.md](docs/security.md).
-- [x] דיאגרמת ארכיטקטורה סופית (למעלה).
+### שלב 6: ויזואליזציה, בונוסים והגשה
+- [x] **דשבורד Streamlit אינטראקטיבי** (5 טאבים בעברית, מפות PyDeck לפי חומרת איחור, והשוואת ימי חול מול סוף שבוע).
+- [x] **ניטור ולוגים מרכזיים** ב־Kibana (`pipeline-logs`), מפות כקוד ואינדקס אגרגציות Spark.
+- [x] **Performance Tuning:** אינדקסים (כולל partial index) וניתוחי `EXPLAIN ANALYZE` ב־[docs/performance.md](docs/performance.md).
+- [x] **Security:** הפרדת Roles והרשאות (`analyst_ro` / `etl_writer` ב־PostgreSQL ו־`analyst` / `etl` ב־MongoDB) ב־[docs/security.md](docs/security.md).
+- [x] חבילת בדיקות מלאה (`pytest` + טסטי PySpark ב־Docker + `ruff` ב־GitHub Actions CI).
 - [ ] מצגת והדגמה חיה בכיתה.
-
----
-
-### פקודות ההעלאה ל-GitHub (תזכורת מהירה)
-
-להעלאה ראשונה, צרו מאגר ריק ב־GitHub ובחרו באפשרות **Private**. פתחו את PowerShell בתיקיית הפרויקט.
-
-```powershell
-Set-Location 'C:\data-pipeline-poc'
-git init
-git status
-```
-
-ודאו שהרשימה אינה כוללת את `.env`, את תיקיות הסביבה הווירטואלית (`.venv/`, `.venv-1/`) או קובצי דגימה (`*.json`). אם אחד מהם מופיע, עדכנו את `.gitignore` ובדקו שוב. הקובץ `.env.example` אמור להופיע עם ערך לדוגמה בלבד.
-
-```powershell
-git add .
-git diff --cached --name-only
-```
-
-עברו על רשימת הקבצים המיועדים ל־commit. אם הרשימה תקינה, החליפו את `<USERNAME>` ואת `<REPO_NAME>` בשם המשתמש או הארגון ובשם המאגר ב־GitHub, כולל הסרת הסוגריים הזוויתיים, והריצו את הפקודות הבאות.
-
-```powershell
-git commit -m "Add dual POC (Israel Transit & Cyber Threat Radar) with Kafka and ELK"
-git branch -M main
-git remote add origin https://github.com/<USERNAME>/<REPO_NAME>.git
-git push -u origin main
-```
