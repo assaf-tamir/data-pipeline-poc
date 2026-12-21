@@ -17,10 +17,13 @@ from dashboard.data import (
     fetch_live_buses,
     fetch_live_line_speeds,
     fetch_operator_ranking,
+    fetch_stop_delays,
     fetch_worst_lines,
+    prepare_stop_map_rows,
 )
 
 ALL_OPERATORS = "כל המפעילים"
+ALL_LINES = "כל הקווים"
 
 RTL_CSS = """
 <style>
@@ -92,6 +95,23 @@ def load_live_buses(operator: str | None) -> pd.DataFrame:
 @st.cache_data(ttl=15)
 def load_live_speeds() -> pd.DataFrame:
     return pd.DataFrame(fetch_live_line_speeds(limit=50))
+
+
+@st.cache_data(ttl=60)
+def load_stop_delays(service_date: date, operator: str | None) -> pd.DataFrame:
+    df = pd.DataFrame(fetch_stop_delays(service_date, operator))
+    numeric_cols = (
+        "lat",
+        "lon",
+        "avg_delay_min",
+        "p90_delay_min",
+        "on_time_pct",
+        "late_5m_pct",
+    )
+    for col in numeric_cols:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df
 
 
 def render_kpis(kpis: dict[str, Any]) -> None:
@@ -292,6 +312,149 @@ def render_live_tab(operator: str | None) -> None:
         st.dataframe(speeds_df, use_container_width=True, hide_index=True)
 
 
+def render_stop_delays(stops_df: pd.DataFrame, top_n: int) -> None:
+    st.subheader("איחורי הגעה ברמת התחנה (dwh.v_stop_delays)")
+    if stops_df.empty:
+        st.info("אין נתוני איחור תחנות לתאריך או למפעיל שנבחרו (סף מינימום: 5 תצפיות GPS לתחנה).")
+        return
+
+    line_options = [ALL_LINES, *sorted(stops_df["line_number"].dropna().astype(str).unique())]
+    selected_line = st.selectbox("סינון לפי קו (אופציונלי)", line_options, index=0)
+    filtered = (
+        stops_df
+        if selected_line == ALL_LINES
+        else stops_df[stops_df["line_number"].astype(str) == selected_line]
+    )
+
+    weights = filtered["valid_delay_stops"].fillna(0)
+    total_obs = int(weights.sum())
+    if total_obs > 0:
+        avg_delay = float((filtered["avg_delay_min"].fillna(0) * weights).sum() / total_obs)
+        avg_p90 = float((filtered["p90_delay_min"].fillna(0) * weights).sum() / total_obs)
+        avg_otp = float((filtered["on_time_pct"].fillna(0) * weights).sum() / total_obs)
+    else:
+        avg_delay, avg_p90, avg_otp = 0.0, 0.0, 0.0
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("תחנות מנותחות (קו × תחנה)", f"{len(filtered):,}")
+    m2.metric("איחור הגעה ממוצע", f"\u200e{avg_delay:+.1f}\u200e דק'")
+    m3.metric("איחור P90 ממוצע", f"\u200e{avg_p90:+.1f}\u200e דק'")
+    m4.metric("עמידה בזמנים (עד 5 דק')", f"{avg_otp:.1f}%")
+
+    st.caption(
+        "מקרא צבעים במפה: 🟢 עד 5 דק' (בזמן) · "
+        "🟠 5–15 דק' (איחור בינוני) · 🔴 מעל 15 דק' (איחור חמור)"
+    )
+
+    map_rows = prepare_stop_map_rows(filtered.to_dict(orient="records"))
+    if map_rows:
+        map_df = pd.DataFrame(map_rows)
+        layer = pdk.Layer(
+            "ScatterplotLayer",
+            data=map_df,
+            get_position="[lon, lat]",
+            get_fill_color="color",
+            get_radius="radius",
+            radius_min_pixels=6,
+            radius_max_pixels=18,
+            opacity=0.85,
+            stroked=True,
+            get_line_color=[255, 255, 255],
+            line_width_min_pixels=1,
+            pickable=True,
+        )
+        view_state = pdk.ViewState(
+            latitude=float(map_df["lat"].mean()),
+            longitude=float(map_df["lon"].mean()),
+            zoom=10.0,
+        )
+        tooltip = {
+            "html": (
+                "<div dir='rtl'>"
+                "<b>{stop_name}</b> ({city}) · מק״ט {stop_code}<br/>"
+                "<b>מפעיל:</b> {operator_name} | <b>קו:</b> {line_number}<br/>"
+                "<b>איחור ממוצע:</b> {avg_delay_min} דק' (P90: {p90_delay_min} דק')<br/>"
+                "<b>עמידה בזמנים:</b> {on_time_pct}% ({valid_delay_stops} תצפיות)"
+                "</div>"
+            ),
+            "style": {"backgroundColor": "#1e293b", "color": "white"},
+        }
+        st.pydeck_chart(pdk.Deck(layers=[layer], initial_view_state=view_state, tooltip=tooltip))
+
+    st.divider()
+    st.subheader(f"דירוג {min(top_n, len(filtered))} התחנות בעלות האיחור הממוצע הגבוה ביותר")
+    top_df = filtered.head(top_n).copy()
+    top_df["stop_label"] = (
+        "קו "
+        + top_df["line_number"].astype(str)
+        + " · "
+        + top_df["stop_name"].astype(str)
+        + " ("
+        + top_df["stop_code"].astype(str)
+        + ")"
+    )
+    chart = (
+        alt.Chart(top_df)
+        .mark_bar(cornerRadiusTopRight=4, cornerRadiusBottomRight=4)
+        .encode(
+            x=alt.X("avg_delay_min:Q", title="איחור הגעה ממוצע (דקות)"),
+            y=alt.Y(
+                "stop_label:N",
+                sort="-x",
+                title="קו ותחנה",
+                axis=alt.Axis(labelLimit=280),
+            ),
+            color=alt.Color(
+                "avg_delay_min:Q",
+                scale=alt.Scale(scheme="reds"),
+                legend=None,
+            ),
+            tooltip=[
+                alt.Tooltip("operator_name:N", title="מפעיל"),
+                alt.Tooltip("line_number:N", title="קו"),
+                alt.Tooltip("stop_name:N", title="תחנה"),
+                alt.Tooltip("city:N", title="עיר"),
+                alt.Tooltip("avg_delay_min:Q", title="איחור ממוצע (דק')", format=".1f"),
+                alt.Tooltip("p90_delay_min:Q", title="איחור P90 (דק')", format=".1f"),
+                alt.Tooltip("on_time_pct:Q", title="% בזמן", format=".1f"),
+                alt.Tooltip("valid_delay_stops:Q", title="תצפיות", format=","),
+            ],
+        )
+        .properties(height=max(280, len(top_df) * 28))
+    )
+    st.altair_chart(chart, use_container_width=True)
+
+    table_cols = [
+        "operator_name",
+        "line_number",
+        "stop_code",
+        "stop_name",
+        "city",
+        "valid_delay_stops",
+        "avg_delay_min",
+        "p90_delay_min",
+        "on_time_pct",
+        "late_5m_pct",
+    ]
+    st.dataframe(
+        filtered[table_cols],
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "operator_name": st.column_config.TextColumn("מפעיל"),
+            "line_number": st.column_config.TextColumn("קו"),
+            "stop_code": st.column_config.NumberColumn("מק״ט תחנה", format="%d"),
+            "stop_name": st.column_config.TextColumn("שם תחנה"),
+            "city": st.column_config.TextColumn("עיר"),
+            "valid_delay_stops": st.column_config.NumberColumn("תצפיות", format="%d"),
+            "avg_delay_min": st.column_config.NumberColumn("איחור ממוצע (דק')", format="%.1f"),
+            "p90_delay_min": st.column_config.NumberColumn("איחור P90 (דק')", format="%.1f"),
+            "on_time_pct": st.column_config.NumberColumn("בזמן (%)", format="%.1f%%"),
+            "late_5m_pct": st.column_config.NumberColumn("איחור >5 דק' (%)", format="%.1f%%"),
+        },
+    )
+
+
 def main() -> None:
     st.markdown(RTL_CSS, unsafe_allow_html=True)
     st.title("🚌 ניטור תחבורה ציבורית בישראל — תכנון (GTFS) מול ביצוע (SIRI)")
@@ -324,9 +487,10 @@ def main() -> None:
     kpis = load_kpis(selected_date, selected_op)
     render_kpis(kpis)
 
-    tab_ops, tab_hourly, tab_live = st.tabs(
+    tab_ops, tab_stops, tab_hourly, tab_live = st.tabs(
         [
             "📊 מפעילים וקווים בעייתיים",
+            "🚏 איחורים ברמת התחנה",
             "⏰ פילוח שעתי",
             "🗺️ מפה חיה ו-Spark Streaming",
         ]
@@ -335,6 +499,10 @@ def main() -> None:
     with tab_ops:
         worst_df = load_worst_lines(selected_date, selected_op, top_n)
         render_operators_and_lines(ops_df, worst_df)
+
+    with tab_stops:
+        stops_df = load_stop_delays(selected_date, selected_op)
+        render_stop_delays(stops_df, top_n)
 
     with tab_hourly:
         hourly_df = load_hourly(selected_date, selected_op)

@@ -255,3 +255,88 @@ def fetch_live_line_speeds(
     if docs and "window_end" in docs[0]:
         docs.sort(key=lambda d: str(d.get("window_end", "")), reverse=True)
     return docs
+
+
+DELAY_COLORS_RGB: dict[str, list[int]] = {
+    "ON_TIME": [34, 197, 94],  # <= 5 min
+    "MODERATE": [245, 158, 11],  # 5 - 15 min
+    "SEVERE": [239, 68, 68],  # > 15 min
+}
+
+
+def delay_to_rgb(avg_delay_min: float | None) -> list[int]:
+    """Map average stop arrival delay (minutes) to an RGB color for PyDeck."""
+    if avg_delay_min is None:
+        return DEFAULT_COLOR_RGB
+    delay = float(avg_delay_min)
+    if delay <= 5.0:
+        return DELAY_COLORS_RGB["ON_TIME"]
+    if delay <= 15.0:
+        return DELAY_COLORS_RGB["MODERATE"]
+    return DELAY_COLORS_RGB["SEVERE"]
+
+
+def prepare_stop_map_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Convert stop-delay query rows (with Postgres Decimals) into PyDeck-ready records."""
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        lat = row.get("lat")
+        lon = row.get("lon")
+        if lat is None or lon is None:
+            continue
+        avg_raw = row.get("avg_delay_min")
+        p90_raw = row.get("p90_delay_min")
+        otp_raw = row.get("on_time_pct")
+        avg_delay = float(avg_raw) if avg_raw is not None else None
+        p90_delay = float(p90_raw) if p90_raw is not None else None
+        on_time = float(otp_raw) if otp_raw is not None else None
+        delay_for_radius = max(avg_delay or 0.0, 0.0)
+        prepared.append(
+            {
+                "operator_name": row.get("operator_name") or "",
+                "line_number": str(row.get("line_number") or ""),
+                "stop_code": row.get("stop_code"),
+                "stop_name": row.get("stop_name") or "",
+                "city": row.get("city") or "",
+                "lat": float(lat),
+                "lon": float(lon),
+                "valid_delay_stops": int(row.get("valid_delay_stops") or 0),
+                "avg_delay_min": round(avg_delay, 1) if avg_delay is not None else None,
+                "p90_delay_min": round(p90_delay, 1) if p90_delay is not None else None,
+                "on_time_pct": round(on_time, 1) if on_time is not None else None,
+                "color": delay_to_rgb(avg_delay),
+                "radius": int(min(500, max(120, 120 + delay_for_radius * 8))),
+            }
+        )
+    return prepared
+
+
+def fetch_stop_delays(
+    service_date: date,
+    operator_name: str | None = None,
+    limit: int = 300,
+) -> list[dict[str, Any]]:
+    """Return stop-level arrival delay aggregates from dwh.v_stop_delays."""
+    sql = """
+        SELECT operator_name,
+               line_number,
+               route_name,
+               stop_code,
+               stop_name,
+               city,
+               lat,
+               lon,
+               planned_stops,
+               observed_stops,
+               valid_delay_stops,
+               avg_delay_min,
+               p90_delay_min,
+               on_time_pct,
+               late_5m_pct
+        FROM dwh.v_stop_delays
+        WHERE full_date = %s
+          AND (%s IS NULL OR operator_name = %s)
+        ORDER BY avg_delay_min DESC NULLS LAST, valid_delay_stops DESC
+        LIMIT %s
+    """
+    return query_rows(sql, (service_date, operator_name, operator_name, limit))
