@@ -41,7 +41,6 @@ x-batch-env: &batch-env
   ES_URL: http://elasticsearch:9200
   LANDING_DIR: /opt/airflow/project/data/landing
   BATCH_MAX_LINES: ${BATCH_MAX_LINES:-60}
-  BATCH_STOP_MAX_LINES: ${BATCH_STOP_MAX_LINES:-10}
 
 x-airflow: &airflow
   build:
