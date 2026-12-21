@@ -253,14 +253,14 @@ def test_fetch_daily_trends(monkeypatch: pytest.MonkeyPatch) -> None:
             {
                 "full_date": date(2026, 12, 15),
                 "planned_rides": 3664,
-                "stop_coverage_pct": Decimal("41.0"),
+                "stop_coverage_pct": Decimal("7.3"),
                 "avg_stop_delay_min": Decimal("10.2"),
                 "stop_on_time_pct": Decimal("40.0"),
             },
             {
                 "full_date": date(2026, 12, 20),
                 "planned_rides": 4004,
-                "stop_coverage_pct": Decimal("8.0"),
+                "stop_coverage_pct": Decimal("1.5"),
                 "avg_stop_delay_min": Decimal("-1.7"),
                 "stop_on_time_pct": Decimal("60.0"),
             },
@@ -274,7 +274,7 @@ def test_fetch_daily_trends(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "analyzed_lines" in captured["sql"]
     complete, incomplete = rows
     assert complete["stop_data_complete"] and complete["avg_stop_delay_min"] == Decimal("10.2")
-    # Stop data still being processed by OpenBus is left out instead of showing -1.7 min.
+    # Coverage far below the typical day (still being processed) is left out, not -1.7 min.
     assert not incomplete["stop_data_complete"]
     assert incomplete["avg_stop_delay_min"] is None and incomplete["stop_on_time_pct"] is None
     assert captured["params"] == ("סופרבוס", "סופרבוס", "סופרבוס", "סופרבוס")
@@ -337,3 +337,11 @@ def test_summarize_weekday_vs_weekend() -> None:
     assert weekend["avg_stop_delay_min"] is None
 
     assert data.summarize_weekday_vs_weekend([]) == []
+
+
+def test_mask_incomplete_stop_days_is_relative_to_typical_coverage() -> None:
+    rows = [{"stop_coverage_pct": c, "avg_stop_delay_min": 5.0} for c in (7.0, 8.0, 9.0, 2.0)]
+    rows.append({"stop_coverage_pct": None, "avg_stop_delay_min": None})
+    flags = [r["stop_data_complete"] for r in data.mask_incomplete_stop_days(rows)]
+    # Median 7.5% -> days under 3.75% are incomplete; low absolute coverage alone is fine.
+    assert flags == [True, True, True, False, False]

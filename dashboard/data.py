@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+import statistics
 from contextlib import closing
 from datetime import date
 from typing import Any
@@ -20,10 +21,11 @@ STATUS_COLORS_RGB: dict[str, list[int]] = {
 }
 DEFAULT_COLOR_RGB: list[int] = [148, 163, 184, 180]
 
-# OpenBus Stride fills the nearest GPS point of each SIRI stop with a lag of a few days. A day
-# whose observed share of planned stops is below this is still incomplete (e.g. 2026-12-20 was
-# at ~8% the morning after), so its stop delay is not comparable and is left out of averages.
-MIN_STOP_COVERAGE_PCT = float(os.getenv("MIN_STOP_COVERAGE_PCT", "20"))
+# OpenBus Stride fills the nearest GPS point for only a fraction of SIRI stops (~10% on a
+# normal day), and for the latest day it is still being filled. Coverage is therefore judged
+# relative to the other loaded days: a day below this share of the median coverage is treated
+# as incomplete, and its stop delay is left out of averages instead of skewing them.
+STOP_COVERAGE_MIN_RATIO = float(os.getenv("STOP_COVERAGE_MIN_RATIO", "0.5"))
 
 # Ride-weighted average of the per-line duration deltas; the KPI tiles and the daily trends
 # must use the same formula or they show different numbers for the same day.
@@ -422,18 +424,24 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
         ORDER BY d.full_date
     """
     rows = query_rows(sql, (operator_name, operator_name, operator_name, operator_name))
-    return [mask_incomplete_stop_days(row) for row in rows]
+    return mask_incomplete_stop_days(rows)
 
 
-def mask_incomplete_stop_days(row: dict[str, Any]) -> dict[str, Any]:
-    """Blank out stop KPIs of a day whose stop data OpenBus has not finished processing."""
-    coverage = row.get("stop_coverage_pct")
-    complete = coverage is not None and float(coverage) >= MIN_STOP_COVERAGE_PCT
-    row["stop_data_complete"] = complete
-    if not complete:
-        row["avg_stop_delay_min"] = None
-        row["stop_on_time_pct"] = None
-    return row
+def mask_incomplete_stop_days(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Blank out stop KPIs of days whose stop coverage is far below the typical day."""
+    coverages = sorted(
+        float(r["stop_coverage_pct"]) for r in rows if r.get("stop_coverage_pct") is not None
+    )
+    median = statistics.median(coverages) if coverages else 0.0
+    min_coverage = STOP_COVERAGE_MIN_RATIO * median
+    for row in rows:
+        coverage = row.get("stop_coverage_pct")
+        complete = coverage is not None and float(coverage) > 0 and float(coverage) >= min_coverage
+        row["stop_data_complete"] = complete
+        if not complete:
+            row["avg_stop_delay_min"] = None
+            row["stop_on_time_pct"] = None
+    return rows
 
 
 def _weighted_mean(rows: list[dict[str, Any]], value: str, weight: str) -> float | None:

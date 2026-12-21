@@ -11,7 +11,7 @@ import pydeck as pdk
 import streamlit as st
 
 from dashboard.data import (
-    MIN_STOP_COVERAGE_PCT,
+    STOP_COVERAGE_MIN_RATIO,
     fetch_available_dates,
     fetch_daily_kpis,
     fetch_daily_trends,
@@ -512,9 +512,9 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
     ].tolist()
     if incomplete:
         st.caption(
-            f"נתוני התחנות של {', '.join(incomplete)} עדיין בעיבוד ב־OpenBus "
-            f"(כיסוי מתחת ל־{MIN_STOP_COVERAGE_PCT:.0f}%), ולכן אינם נכללים בממוצעי האיחור. "
-            "הריצו את היום מחדש בעוד יומיים."
+            f"כיסוי התחנות של {', '.join(incomplete)} נמוך מ־{STOP_COVERAGE_MIN_RATIO:.0%} "
+            "מהיום הטיפוסי (הנתונים עדיין בעיבוד ב־OpenBus), ולכן הוא אינו נכלל בממוצעי "
+            "האיחור. הריצו את היום מחדש בעוד יומיים."
         )
     if trends_df["analyzed_lines"].nunique() > 1:
         st.caption(
