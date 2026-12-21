@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import requests
+from decimal import Decimal
 
 from dashboard import data
 
@@ -177,3 +178,63 @@ def test_fetch_live_line_speeds_sorts_desc(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(data.requests, "post", lambda *_a, **_kw: _FakeResponse(200, payload))
     rows = data.fetch_live_line_speeds(es_url="http://es:9200")
     assert [r["line_number"] for r in rows] == ["2", "1"]
+
+
+def test_delay_to_rgb() -> None:
+    assert data.delay_to_rgb(None) == data.DEFAULT_COLOR_RGB
+    assert data.delay_to_rgb(-1.5) == data.DELAY_COLORS_RGB["ON_TIME"]
+    assert data.delay_to_rgb(5.0) == data.DELAY_COLORS_RGB["ON_TIME"]
+    assert data.delay_to_rgb(10.2) == data.DELAY_COLORS_RGB["MODERATE"]
+    assert data.delay_to_rgb(28.4) == data.DELAY_COLORS_RGB["SEVERE"]
+
+
+def test_prepare_stop_map_rows() -> None:
+    rows = [
+        {
+            "operator_name": "סופרבוס",
+            "line_number": "143",
+            "stop_code": 31424,
+            "stop_name": "רכבת קריית אריה",
+            "city": "פתח תקווה",
+            "lat": Decimal("32.104500"),
+            "lon": Decimal("34.863200"),
+            "valid_delay_stops": 8,
+            "avg_delay_min": Decimal("51.7"),
+            "p90_delay_min": Decimal("75.4"),
+            "on_time_pct": Decimal("0.00"),
+        },
+        {
+            "operator_name": "דן",
+            "line_number": "63",
+            "stop_code": 99999,
+            "stop_name": "Missing coords",
+            "lat": None,
+            "lon": Decimal("34.780000"),
+            "avg_delay_min": Decimal("2.0"),
+        },
+    ]
+
+    prepared = data.prepare_stop_map_rows(rows)
+    assert len(prepared) == 1
+    first = prepared[0]
+    assert first["lat"] == 32.1045 and first["lon"] == 34.8632
+    assert first["avg_delay_min"] == 51.7
+    assert first["color"] == data.DELAY_COLORS_RGB["SEVERE"]
+    assert first["radius"] == 500
+
+
+def test_fetch_stop_delays(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_query(sql: str, params: tuple[Any, ...] | None = None) -> list[dict[str, Any]]:
+        captured["sql"] = sql
+        captured["params"] = params
+        return [{"stop_code": 31424, "avg_delay_min": Decimal("51.7")}]
+
+    monkeypatch.setattr(data, "query_rows", fake_query)
+    day = date(2026, 12, 15)
+    rows = data.fetch_stop_delays(day, "סופרבוס", limit=50)
+
+    assert len(rows) == 1
+    assert "dwh.v_stop_delays" in captured["sql"]
+    assert captured["params"] == (day, "סופרבוס", "סופרבוס", 50)
