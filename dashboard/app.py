@@ -342,7 +342,8 @@ def render_stop_delays(stops_df: pd.DataFrame, top_n: int) -> None:
     m4.metric("עמידה בזמנים (עד 5 דק')", f"{avg_otp:.1f}%")
 
     st.caption(
-        "מקרא צבעים במפה: 🟢 עד 5 דק' (בזמן) · 🟠 5–15 דק' (איחור בינוני) · 🔴 מעל 15 דק' (איחור חמור)"
+        "מקרא צבעים במפה: 🟢 עד 5 דק' (בזמן) · "
+        "🟠 5–15 דק' (איחור בינוני) · 🔴 מעל 15 דק' (איחור חמור)"
     )
 
     map_rows = prepare_stop_map_rows(filtered.to_dict(orient="records"))
