@@ -34,34 +34,43 @@
 
 <a id="quick-start"></a>
 
-## איך להריץ את האב-טיפוס (Quick Start)
+## הרצת הפרויקט (Quick Start)
 
 ### דרישות מקדימות
 
 - Docker Desktop מותקן ורץ עם Docker Compose.
-- Python 3.10 ומעלה.
+- Python 3.10 ומעלה נדרש רק להרצה ידנית או לפיתוח מחוץ ל־Docker.
 - חיבור לאינטרנט למשיכת נתונים מהמקורות החיצוניים.
 - מפתח חינמי מ־[auth.abuse.ch](https://auth.abuse.ch/) **רק עבור מסלול הסייבר**. אפשר להתחיל עם מסלול התחבורה ללא מפתח.
 
 ### הרצה בפקודה אחת (מומלץ)
 
-כל הצינור רץ ב־Docker, כולל ה־Producers והצרכנים. לא צריך Python במחשב המקומי.
+כל הצינור רץ ב־Docker. לא צריך Python במחשב המקומי.
+
+בהרצה הראשונה העתיקו את [`.env.example`](.env.example) ל־`.env` בשורש הפרויקט. אם כבר קיים קובץ `.env`, הוסיפו או עדכנו בו את השורה הבאה אחרי `ABUSECH_AUTH_KEY` בלי לדרוס הגדרות אחרות.
+
+```ini
+COMPOSE_PROFILES=batch,spark${ABUSECH_AUTH_KEY:+,cyber}
+```
+
+כך יעלו גם Airflow, שכבת ה־Batch, הדשבורד ו־Spark Streaming. כדי להפעיל גם את מסלול הסייבר, הזינו ב־`ABUSECH_AUTH_KEY` מפתח מ־[abuse.ch](https://auth.abuse.ch/). ללא קובץ `.env` או הגדרת פרופילים יעלו רק שירותי הבסיס של מסלול התחבורה.
 
 ```shell
-docker compose up -d --build                    # מסלול התחבורה
-docker compose --profile cyber up -d --build    # גם מסלול הסייבר (דורש ABUSECH_AUTH_KEY ב־.env)
+docker compose up -d
 ```
+
+בדקו את המצב באמצעות `docker compose ps -a`. שירותי האתחול `setup`, `minio-init` ו־`airflow-init` אמורים להסתיים בהצלחה עם `Exited (0)`. אחרי שינוי בקוד שנארז בתמונות Docker, הריצו `docker compose up -d --build`.
 
 | שירות | תפקיד |
 | --- | --- |
 | `kafka`, `kafka-ui`, `elasticsearch`, `kibana` | תשתית |
 | `setup` | חד־פעמי: יוצר את האינדקסים, את תצוגות הנתונים ואת שתי המפות ב־Kibana ומסתיים |
 | `bus-producer` | מושך מ־OpenBus כל 60 שניות (`BUS_INTERVAL_SEC`, `BUS_LIMIT`) |
-| `cyber-producer` | מושך מ־ThreatFox כל 15 דקות (`CYBER_INTERVAL_SEC`), רק עם `--profile cyber` |
+| `cyber-producer` | מושך מ־ThreatFox כל 15 דקות (`CYBER_INTERVAL_SEC`) כשפרופיל `cyber` פעיל |
 | `es-sink` | Kafka → Elasticsearch, עבור המפות החיות |
 | `landing-sink` | Kafka → `data/landing/` כקובצי NDJSON גולמיים, הקלט של שכבת ה־Batch/Bronze |
 
-אחרי כדקה המפות זמינות ב־[Kibana → Maps](http://localhost:5601/app/maps): `Israel Live Buses Map` ו־`POC - Global Cyber Radar`. בדיקת מצב: `docker compose ps`, לוגים: `docker compose logs -f bus-producer es-sink`.
+לאחר שהשירות `setup` מסיים בהצלחה, המפות זמינות ב־[Kibana → Maps](http://localhost:5601/app/maps): `Israel Live Buses Map` ו־`POC - Global Cyber Radar`. בדיקת מצב: `docker compose ps`, לוגים: `docker compose logs -f bus-producer es-sink`.
 
 אם פורט 8080 תפוס (למשל על ידי Airflow מקומי), הגדירו ב־`.env` את `KAFKA_UI_PORT=8090`.
 
@@ -97,7 +106,7 @@ docker compose --profile cyber up -d --build    # גם מסלול הסייבר (
 
 2. **הגדרת משתני סביבה למסלול הסייבר**
 
-   העתיקו את [`.env.example`](.env.example) לקובץ `.env` בשורש הפרויקט. אם כבר קיים קובץ `.env`, ערכו אותו בלי לדרוס את שאר ההגדרות. החליפו את ערך הדוגמה במפתח שקיבלתם רק בקובץ `.env`.
+   העתיקו את [`.env.example`](.env.example) לקובץ `.env` בשורש הפרויקט. אם כבר קיים קובץ `.env`, ערכו אותו בלי לדרוס את שאר ההגדרות. הזינו את המפתח שקיבלתם רק בקובץ `.env`.
 
    ```dotenv
    ABUSECH_AUTH_KEY=your_free_abusech_auth_key_here
@@ -108,7 +117,7 @@ docker compose --profile cyber up -d --build    # גם מסלול הסייבר (
 3. **הפעלת תשתיות Docker (Kafka, Kafka UI, Elasticsearch, Kibana)**
 
    ```shell
-   docker compose up -d
+   docker compose up -d kafka kafka-ui elasticsearch kibana
    ```
 
    המתינו כ־30–45 שניות לעליית השירותים. האתחול הראשון עשוי להימשך יותר זמן. בדקו באמצעות `docker compose ps` שארבעת השירותים פועלים. לפני שתמשיכו, ודאו ש־[Elasticsearch](http://localhost:9200) מחזיר תשובת JSON ושהאשכול `local-poc` זמין ב־[Kafka UI](http://localhost:8080).
@@ -196,7 +205,7 @@ docker compose stop
 | מגבלות הפרשנות | מהירות נמוכה עשויה לשקף עצירה בתחנה. זיהוי עומסים דורש השוואה לאורך זמן. | המיקום מתייחס לכתובת ה־IP ועשוי לייצג שרת תיווך. אי אפשר להסיק ממנו היכן נמצא התוקף. |
 | כיווני הרחבה | השוואת נסיעות בפועל ללוחות זמנים, מדידת איחורים ואיתור נסיעות חסרות | מעקב אחר שינויים בתפוצת אינדיקטורים לפי מדינה וספק לאורך זמן |
 
-המשך הפרויקט נבנה במסלול **התחבורה הציבורית**: לא נדרש מפתח API, יש מודל נתונים טבעי (קווים, מפעילים, זמן), ו־OpenBus מספק גם את התכנון (GTFS) וגם את הביצוע בפועל (SIRI), כך שאפשר לבנות ניתוח Batch אמיתי ולא רק מפה חיה. מסלול הסייבר נשאר זמין בשכבת ה־Streaming (`--profile cyber`). הבחירה ממתינה לאישור המרצה.
+בחרנו במסלול **התחבורה הציבורית** כי OpenBus מספק גם את לוח הזמנים המתוכנן (GTFS) וגם את נתוני הביצוע (SIRI) ללא צורך במפתח API. כך אפשר להשוות בין התכנון לביצוע לפי קו, מפעיל ותחנה. מסלול הסייבר נשאר זמין בשכבת ה־Streaming (`--profile cyber`).
 
 ---
 
@@ -244,6 +253,125 @@ flowchart LR
     SIRI --> Prod
 ```
 
+### מודל הנתונים ב־PostgreSQL
+
+כל שורה ב־`dwh.fact_ride` מייצגת נסיעה מתוכננת. המפתח `gtfs_ride_id` מקשר אותה לתחנות שלה ב־`dwh.fact_ride_stop`. בטעינה חוזרת מוחקים את רשומות התחנות לפני הנסיעות, באותה טרנזקציה. הסיכומים היומיים ב־`agg_line_daily` וב־`agg_stop_daily` מזינים את התצוגות `v_operator_daily` ו־`v_stop_delays`. [הגדרות הטבלאות, האילוצים והתצוגות](docker/postgres/sql/dwh_schema.sql)
+
+```mermaid
+erDiagram
+    dim_date {
+        integer date_key PK
+        date full_date UK
+        smallint day_of_week
+        text day_name
+        boolean is_weekend
+        smallint month
+        smallint year
+    }
+    dim_operator {
+        integer operator_key PK
+        text operator_name
+        timestamptz updated_at
+    }
+    dim_line {
+        integer line_key PK
+        integer operator_key FK
+        text line_number
+        text route_name
+        text route_mkt
+        text route_direction
+        timestamptz updated_at
+    }
+    fact_ride {
+        bigint gtfs_ride_id PK
+        integer date_key FK
+        integer line_key FK
+        integer operator_key FK
+        timestamptz planned_start
+        timestamptz planned_end
+        numeric planned_duration_min
+        smallint planned_start_hour
+        boolean is_executed
+        bigint siri_ride_id
+        text vehicle_ref
+        numeric actual_duration_min
+        numeric duration_delta_min
+        boolean duration_outlier
+        timestamptz loaded_at
+    }
+    agg_line_daily {
+        integer date_key PK, FK
+        integer line_key PK, FK
+        integer operator_key FK
+        integer planned_rides
+        integer executed_rides
+        integer missed_rides
+        numeric missed_pct
+        numeric avg_duration_delta_min
+        integer gps_pings
+        numeric avg_speed_kmh
+        numeric stopped_pct
+        timestamptz loaded_at
+    }
+    dim_stop {
+        integer stop_key PK
+        text stop_name
+        text city
+        numeric lat
+        numeric lon
+        timestamptz updated_at
+    }
+    fact_ride_stop {
+        bigint gtfs_ride_stop_id PK
+        bigint gtfs_ride_id FK
+        integer date_key FK
+        integer line_key FK
+        integer operator_key FK
+        integer stop_key FK
+        smallint stop_sequence
+        timestamptz planned_arrival
+        smallint planned_arrival_hour
+        timestamptz actual_arrival
+        numeric gps_distance_m
+        numeric arrival_delay_min
+        boolean is_observed
+        boolean delay_outlier
+        timestamptz loaded_at
+    }
+    agg_stop_daily {
+        integer date_key PK, FK
+        integer line_key PK, FK
+        integer operator_key FK
+        integer stop_key PK, FK
+        integer planned_stops
+        integer observed_stops
+        integer valid_delay_stops
+        numeric avg_delay_min
+        numeric p90_delay_min
+        numeric on_time_pct
+        numeric late_5m_pct
+        timestamptz loaded_at
+    }
+    dim_operator ||--o{ dim_line : "operator_key"
+    dim_date ||--o{ fact_ride : "date_key"
+    dim_line ||--o{ fact_ride : "line_key"
+    dim_operator ||--o{ fact_ride : "operator_key"
+    dim_date ||--o{ agg_line_daily : "date_key"
+    dim_line ||--o{ agg_line_daily : "line_key"
+    dim_operator ||--o{ agg_line_daily : "operator_key"
+    fact_ride ||--o{ fact_ride_stop : "gtfs_ride_id"
+    dim_date ||--o{ fact_ride_stop : "date_key"
+    dim_line ||--o{ fact_ride_stop : "line_key"
+    dim_operator ||--o{ fact_ride_stop : "operator_key"
+    dim_stop ||--o{ fact_ride_stop : "stop_key"
+    dim_date ||--o{ agg_stop_daily : "date_key"
+    dim_line ||--o{ agg_stop_daily : "line_key"
+    dim_operator ||--o{ agg_stop_daily : "operator_key"
+    dim_stop ||--o{ agg_stop_daily : "stop_key"
+```
+
+### רכיבי המערכת
+
 | שכבה | רכיב | קוד |
 | --- | --- | --- |
 | Ingestion | Producer ל־Kafka, שולף כל דקה מ־OpenBus | [`poc_transit/bus_producer.py`](poc_transit/bus_producer.py) |
@@ -253,9 +381,18 @@ flowchart LR
 | Silver & Gold | PySpark Batch ETL → MinIO Parquet + מיזוג אטומי ל־Star Schema ב־PostgreSQL (`dim_stop`, `fact_ride`, `fact_ride_stop`, `agg_line_daily`, `agg_stop_daily`, `v_stop_delays`) | [`spark_jobs/transforms.py`](spark_jobs/transforms.py), [`spark_jobs/batch_etl.py`](spark_jobs/batch_etl.py) |
 | Orchestration & DQ | Airflow DAG יומי (`07:00` שעון ישראל): `load_pings → extract_plan_actual → spark_batch_etl → data_quality` (8 בדיקות איכות) | [`dags/transit_daily_batch.py`](dags/transit_daily_batch.py), [`batch/quality.py`](batch/quality.py) |
 | BI Dashboard | דשבורד Streamlit בעברית (RTL) עם 5 טאבים: מפעילים וקווים, איחורי תחנות במפת PyDeck, מגמות רב־יומיות (ימי חול מול סופ״ש), פילוח שעתי ומפה חיה | [`dashboard/app.py`](dashboard/app.py), [`dashboard/data.py`](dashboard/data.py) |
-| Logs | לוגים מכל שירותי הצינור נשלחים ל־Elasticsearch (`pipeline-logs`) | [`common/es_logging.py`](common/es_logging.py) |
+| Logs | לוגים מובנים משירותי ה־Python שהוגדרו עם `LOG_TO_ES` נשלחים ל־Elasticsearch (`pipeline-logs`) | [`common/es_logging.py`](common/es_logging.py) |
+
+### מה רואים בדשבורד?
+
+- **טאבים 1 עד 4** מציגים מפעילים, תחנות, מגמות ופילוח שעתי מ־PostgreSQL. הריצה ב־07:00 מעבדת את יום השירות הקודם. בהקמה חדשה אין היסטוריה עד לטעינה הראשונה. ימים חסרים דורשים הרצה ידנית כי `catchup=False`.
+- **טאב 5** מציג מיקומים מ־`poc-transit-buses` ומדדי מהירות לפי קו מ־`poc-transit-line-speed`. המפיק דוגם מדי דקה. חותמות הזמן של OpenBus עשויות להיות מוקדמות יותר. Spark מחשב חלונות של חמש דקות.
+- **רענון** מתבצע בהרצה חוזרת של הדשבורד. לחיצה על **רענן נתונים** מנקה את המטמון, שתוקפו 60 שניות לנתונים היסטוריים ו־15 שניות לנתונים חיים.
+- **לוגים** זמינים ב־[Kibana Discover](http://localhost:5601/app/discover). בחרו בתצוגה `Pipeline logs` ובטווח 15 הדקות האחרונות. לדוגמה, חפשו `service : "es-sink"` והציגו את השדות `@timestamp`, `level`, `service` ו־`message`.
 
 ### הרצת שכבת ה־Batch, ה־Spark והדשבורד
+
+השירותים האלה כלולים בהרצה עם `.env` לפי הדוגמה. אפשר להפעיל אותם גם ללא קובץ `.env` באמצעות הפקודה הבאה.
 
 ```shell
 docker compose --profile batch --profile spark up -d --build
@@ -307,7 +444,6 @@ LIMIT 10;
 - [x] חיבור ל־APIs, ניקוי והעשרה (`enrich_bus.py`, `enrich_cyber.py`).
 - [x] הקמת `docker-compose.yml` ראשוני (Kafka, Kafka UI, Elasticsearch, Kibana).
 - [x] טעינת נתונים מקצה לקצה באמצעות Bulk API ובניית מפות כקוד ב־Kibana.
-- [x] בחירת מסלול עם השותף: תחבורה ציבורית. האישור מול המרצה מופיע בשלב 6.
 
 ### שלב 2: הרחבת התשתיות ב־Docker Compose
 - [x] שירותי **MongoDB**, **PostgreSQL**, **MinIO**, **Apache Spark** (Master + Worker), **Apache Airflow** ו־**Streamlit Dashboard**, עם פרופילים, healthchecks ומשתני סביבה ב־`.env`.
@@ -325,7 +461,9 @@ LIMIT 10;
 ### שלב 5: תזמור, איכות נתונים ו־Backfill היסטורי
 - [x] **Airflow DAG** יומי עם `pool`, ניסיונות חוזרים ופרמטר `service_date` אידמפוטנטי.
 - [x] **8 בדיקות איכות נתונים** אוטומטיות (נסיעות ותחנות) שמכשילות את הריצה בכל הפרה.
-- [x] **Backfill היסטורי לשבוע שלם** (`2026-12-13`–`2026-12-19`, מעל `21,600` נסיעות מתוכננות).
+- [x] **8 ימי שירות רצופים** (`2026-12-13`–`2026-12-20`) ובהם **25,627 נסיעות מתוכננות**. שבעת הימים הראשונים נטענו ב־Backfill, והיום השמיני נוסף בריצה היומית של Airflow.
+
+במדגם נכללו הקווים העמוסים שנבחרו בכל יום. הרכב הקווים וכיסוי דיווחי התחנות משתנים בין ימים. היעדר התאמה לדיווח ביצוע אינו מוכיח שהנסיעה בוטלה.
 
 ### שלב 6: ויזואליזציה, בונוסים והגשה
 - [x] **דשבורד Streamlit אינטראקטיבי** (5 טאבים בעברית, מפות PyDeck לפי חומרת איחור, והשוואת ימי חול מול סוף שבוע).
@@ -333,8 +471,8 @@ LIMIT 10;
 - [x] **Performance Tuning:** אינדקסים (כולל partial index) וניתוחי `EXPLAIN ANALYZE` ב־[docs/performance.md](docs/performance.md).
 - [x] **Security:** הפרדת Roles והרשאות (`analyst_ro` / `etl_writer` ב־PostgreSQL ו־`analyst` / `etl` ב־MongoDB) ב־[docs/security.md](docs/security.md).
 - [x] חבילת בדיקות מלאה (`pytest` + טסטי PySpark ב־Docker + `ruff` ב־GitHub Actions CI).
-- [ ] **אבן דרך:** אישור הנושא מול ניב, על בסיס הארכיטקטורה והתוצאות שלמעלה.
-- [ ] מצגת והדגמה חיה בכיתה.
+- [x] הכנת מצגת וצילומי גיבוי להדגמה.
+- [ ] הצגה והדגמה חיה בכיתה.
 
 ---
 
