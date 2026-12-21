@@ -73,13 +73,21 @@ def silver_rides(planned: DataFrame, actual: DataFrame) -> DataFrame:
         F.to_timestamp("end_time").alias("planned_end"),
     ).dropDuplicates(["gtfs_ride_id"])
 
+    resolved_key = F.col("gtfs_ride_id").cast("long")
+    if "route_gtfs_ride_id" in actual.columns:
+        # A primary ID can refer to another day. Only prefer it if it matches today's plan.
+        plan_ids = plan.select(F.col("gtfs_ride_id").alias("_plan_gtfs_id"))
+        actual = actual.join(plan_ids, resolved_key == plan_ids["_plan_gtfs_id"], "left")
+        resolved_key = F.coalesce(F.col("_plan_gtfs_id"), F.col("route_gtfs_ride_id").cast("long"))
+
+    actual_keyed = actual.select(
+        resolved_key.alias("gtfs_ride_id"),
+        F.col("id").cast("long").alias("siri_ride_id"),
+        F.col("vehicle_ref").cast("string").alias("vehicle_ref"),
+        F.col("duration_minutes").cast("double").alias("actual_duration_min"),
+    )
     act = _latest_per_key(
-        actual.where(F.col("gtfs_ride_id").isNotNull()).select(
-            F.col("gtfs_ride_id").cast("long").alias("gtfs_ride_id"),
-            F.col("id").cast("long").alias("siri_ride_id"),
-            F.col("vehicle_ref").cast("string").alias("vehicle_ref"),
-            F.col("duration_minutes").cast("double").alias("actual_duration_min"),
-        ),
+        actual_keyed.where(F.col("gtfs_ride_id").isNotNull()),
         "gtfs_ride_id",
         F.col("actual_duration_min").desc_nulls_last(),
     )

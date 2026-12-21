@@ -80,7 +80,11 @@ def extract(day: date) -> None:
             {
                 int(r["id"])
                 for r in fetched["siri_rides"]
-                if r.get("id") is not None and r.get("gtfs_ride_id") in stop_gtfs_set
+                if r.get("id") is not None
+                and (
+                    r.get("gtfs_ride_id") in stop_gtfs_set
+                    or r.get("route_gtfs_ride_id") in stop_gtfs_set
+                )
             }
         )
         log.info(

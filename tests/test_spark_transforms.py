@@ -359,3 +359,32 @@ def test_agg_stop_daily_kpis(ride_stops):
     s2000 = by_key[(20, 2000)]
     assert (s2000.planned_stops, s2000.observed_stops, s2000.valid_delay_stops) == (1, 0, 0)
     assert s2000.avg_delay_min is None and s2000.on_time_pct is None
+
+
+def test_silver_rides_falls_back_to_route_gtfs_ride_id(spark):
+    planned = spark.createDataFrame(
+        [
+            (1, "2026-12-13", 10, 5, "2026-12-13T06:00:00+00:00", "2026-12-13T07:00:00+00:00"),
+            (2, "2026-12-13", 10, 5, "2026-12-13T08:00:00+00:00", "2026-12-13T09:00:00+00:00"),
+            (3, "2026-12-13", 10, 5, "2026-12-13T10:00:00+00:00", "2026-12-13T11:00:00+00:00"),
+            (4, "2026-12-13", 10, 5, "2026-12-13T12:00:00+00:00", "2026-12-13T13:00:00+00:00"),
+            (5, "2026-12-13", 10, 5, "2026-12-13T14:00:00+00:00", "2026-12-13T15:00:00+00:00"),
+        ],
+        PLANNED_COLS,
+    )
+    actual = spark.createDataFrame(
+        [
+            (201, 9999, 1, "bus-a", 65.0),  # Primary ID belongs to another service day.
+            (202, 2, 1, "bus-b", 58.0),  # Today's primary ID takes precedence.
+            (203, None, 3, "bus-c", 60.0),
+            (204, 4, 5, "bus-d", 62.0),  # Must not also mark ride 5 as executed.
+        ],
+        "id long, gtfs_ride_id long, route_gtfs_ride_id long, "
+        "vehicle_ref string, duration_minutes double",
+    )
+    by_id = {r.gtfs_ride_id: r for r in tf.silver_rides(planned, actual).collect()}
+    assert by_id[1].siri_ride_id == 201 and by_id[1].duration_delta_min == 5.0
+    assert by_id[2].siri_ride_id == 202 and by_id[2].duration_delta_min == -2.0
+    assert by_id[3].siri_ride_id == 203
+    assert by_id[4].siri_ride_id == 204
+    assert not by_id[5].is_executed and by_id[5].siri_ride_id is None
