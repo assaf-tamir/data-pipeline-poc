@@ -25,6 +25,10 @@ ISRAEL_TZ = ZoneInfo("Asia/Jerusalem")
 
 PAGE_SIZE = 1000
 LINES_PER_REQUEST = 20
+
+# ~20 rides * ~30 stops = ~600 rows, fitting in one API page per request.
+RIDES_PER_STOP_REQUEST = 20
+
 # GTFS service days run past midnight (night rides of day D start at 00:30 on D+1), so the
 # actual-rides window extends into the next morning. Matching is by gtfs_ride_id, so the
 # extra hours cannot attach rides of the wrong day.
@@ -113,4 +117,41 @@ def fetch_routes(
         }
         rows.extend(paged(session, "/gtfs_routes/list", params))
     log.info("GTFS routes for %s: %d", day, len(rows))
+    return rows
+
+
+# def fetch_planned_ride_stops(
+#     session: requests.Session, day: date, gtfs_ride_ids: Sequence[int]
+# ) -> list[dict[str, Any]]:
+#     rows: list[dict[str, Any]] = []
+#     for chunk in chunked(sorted(gtfs_ride_ids), RIDES_PER_STOP_REQUEST):
+#         params = {"gtfs_ride_ids": _join(chunk)}
+#         rows.extend(paged(session, "/gtfs_ride_stops/list", params))
+#     log.info("Planned ride stops (GTFS) for %s: %d", day, len(rows))
+#     return rows
+def fetch_planned_ride_stops(
+    session: requests.Session, day: date, gtfs_ride_ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    # Stride requires an arrival_time window on /gtfs_ride_stops/list for partition pruning.
+    start, end = service_day_window(day)
+    rows: list[dict[str, Any]] = []
+    for chunk in chunked(sorted(gtfs_ride_ids), RIDES_PER_STOP_REQUEST):
+        params = {
+            "gtfs_ride_ids": _join(chunk),
+            "arrival_time_from": start.isoformat(),
+            "arrival_time_to": end.isoformat(),
+        }
+        rows.extend(paged(session, "/gtfs_ride_stops/list", params))
+    log.info("Planned ride stops (GTFS) for %s: %d", day, len(rows))
+    return rows
+
+
+def fetch_actual_ride_stops(
+    session: requests.Session, day: date, siri_ride_ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    for chunk in chunked(sorted(siri_ride_ids), RIDES_PER_STOP_REQUEST):
+        params = {"siri_ride_ids": _join(chunk)}
+        rows.extend(paged(session, "/siri_ride_stops/list", params))
+    log.info("Actual ride stops (SIRI) for %s: %d", day, len(rows))
     return rows

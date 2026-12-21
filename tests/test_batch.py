@@ -90,6 +90,25 @@ def test_planned_rides_query_filters_by_gtfs_date():
     assert params["gtfs_route__line_refs"] == "7"
 
 
+def test_planned_ride_stops_query_batches_ids_with_arrival_window(monkeypatch):
+    monkeypatch.setattr(openbus, "RIDES_PER_STOP_REQUEST", 2)
+    session = FakeSession([])
+    openbus.fetch_planned_ride_stops(session, DAY, [30, 10, 20])
+    assert all(url.endswith("/gtfs_ride_stops/list") for url, _ in session.calls)
+    params = [p for _, p in session.calls]
+    assert [p["gtfs_ride_ids"] for p in params] == ["10,20", "30"]
+    assert params[0]["arrival_time_from"] == "2026-12-15T00:00:00+02:00"
+    assert params[0]["arrival_time_to"] == "2026-12-16T04:00:00+02:00"
+
+
+def test_actual_ride_stops_query_batches_siri_ids(monkeypatch):
+    monkeypatch.setattr(openbus, "RIDES_PER_STOP_REQUEST", 2)
+    session = FakeSession([])
+    openbus.fetch_actual_ride_stops(session, DAY, [9, 3, 6])
+    assert all(url.endswith("/siri_ride_stops/list") for url, _ in session.calls)
+    assert [p["siri_ride_ids"] for _, p in session.calls] == ["3,6", "9"]
+
+
 # ---------------------------------------------------------------- raw zone
 
 
@@ -155,6 +174,9 @@ def test_quality_date_key():
 
 
 def test_quality_checks_fail_on_violations():
+    expected = [0] * len(quality.CHECKS)
+    expected[2] = 3
+
     class Cursor:
         def __init__(self, results):
             self.results = iter(results)
@@ -173,8 +195,8 @@ def test_quality_checks_fail_on_violations():
 
     class Conn:
         def cursor(self):
-            return Cursor([0, 0, 3, 0, 0])
+            return Cursor(expected)
 
     results = quality.run_checks(Conn(), DAY)
-    assert [v for _, v in results] == [0, 0, 3, 0, 0]
+    assert [v for _, v in results] == expected
     assert len(results) == len(quality.CHECKS)

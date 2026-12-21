@@ -49,6 +49,17 @@ ROUTES_SCHEMA = (
     "route_short_name string, route_long_name string, route_mkt string, route_direction string"
 )
 
+PLANNED_STOPS_SCHEMA = (
+    "id long, service_date string, gtfs_ride_id long, stop_sequence int, arrival_time string, "
+    "gtfs_stop__code int, gtfs_stop__name string, gtfs_stop__city string, "
+    "gtfs_stop__lat double, gtfs_stop__lon double"
+)
+ACTUAL_STOPS_SCHEMA = (
+    "id long, siri_ride_id long, order int, "
+    "nearest_siri_vehicle_location__recorded_at_time string, "
+    "nearest_siri_vehicle_location__distance_from_siri_ride_stop_meters double"
+)
+
 
 def read_raw(spark: SparkSession, collection: str, day: date, schema: str) -> DataFrame:
     """One service date of a raw collection; the $match is pushed down to MongoDB."""
@@ -118,6 +129,11 @@ ON CONFLICT (line_key) DO UPDATE
 DELETE FROM dwh.agg_line_daily WHERE date_key = %(dk)s;
 DELETE FROM dwh.fact_ride WHERE date_key = %(dk)s;
 
+DELETE FROM dwh.agg_stop_daily WHERE date_key = %(dk)s;
+DELETE FROM dwh.fact_ride_stop WHERE date_key = %(dk)s;
+DELETE FROM dwh.agg_line_daily WHERE date_key = %(dk)s;
+DELETE FROM dwh.fact_ride WHERE date_key = %(dk)s;
+
 INSERT INTO dwh.fact_ride (gtfs_ride_id, date_key, line_key, operator_key, planned_start,
     planned_end, planned_duration_min, planned_start_hour, is_executed, siri_ride_id,
     vehicle_ref, actual_duration_min, duration_delta_min, duration_outlier)
@@ -134,20 +150,56 @@ SELECT date_key, line_key, operator_key, planned_rides, executed_rides, missed_r
 FROM staging.agg_line_daily;
 """
 
+MERGE_STOPS_SQL = """
+INSERT INTO dwh.dim_stop (stop_key, stop_name, city, lat, lon)
+SELECT stop_key, stop_name, city, lat, lon FROM staging.dim_stop
+ON CONFLICT (stop_key) DO UPDATE
+  SET stop_name = EXCLUDED.stop_name,
+      city = coalesce(EXCLUDED.city, dwh.dim_stop.city),
+      lat = coalesce(EXCLUDED.lat, dwh.dim_stop.lat),
+      lon = coalesce(EXCLUDED.lon, dwh.dim_stop.lon),
+      updated_at = now();
 
-def merge_into_dwh(day: date) -> None:
+INSERT INTO dwh.fact_ride_stop (gtfs_ride_stop_id, gtfs_ride_id, date_key, line_key,
+    operator_key, stop_key, stop_sequence, planned_arrival, planned_arrival_hour,
+    actual_arrival, gps_distance_m, arrival_delay_min, is_observed, delay_outlier)
+SELECT gtfs_ride_stop_id, gtfs_ride_id, date_key, line_key, operator_key, stop_key,
+       stop_sequence, planned_arrival, planned_arrival_hour, actual_arrival, gps_distance_m,
+       arrival_delay_min, is_observed, delay_outlier
+FROM staging.fact_ride_stop
+ON CONFLICT (gtfs_ride_stop_id) DO UPDATE
+  SET date_key = EXCLUDED.date_key,
+      actual_arrival = EXCLUDED.actual_arrival,
+      gps_distance_m = EXCLUDED.gps_distance_m,
+      arrival_delay_min = EXCLUDED.arrival_delay_min,
+      is_observed = EXCLUDED.is_observed,
+      delay_outlier = EXCLUDED.delay_outlier,
+      loaded_at = now();
+
+INSERT INTO dwh.agg_stop_daily (date_key, line_key, operator_key, stop_key, planned_stops,
+    observed_stops, valid_delay_stops, avg_delay_min, p90_delay_min, on_time_pct, late_5m_pct)
+SELECT date_key, line_key, operator_key, stop_key, planned_stops, observed_stops,
+       valid_delay_stops, avg_delay_min, p90_delay_min, on_time_pct, late_5m_pct
+FROM staging.agg_stop_daily;
+"""
+
+
+def merge_into_dwh(day: date, *, has_stops: bool = False) -> None:
     """Staging -> star schema in one transaction: a failure leaves yesterday's state intact."""
     conn = psycopg2.connect(
         host=env("DWH_HOST", "postgres"), port=int(env("DWH_PORT", "5432")),
         dbname=env("DWH_DB", "transit_dwh"), user=env("DWH_USER", "etl_writer"),
         password=env("DWH_PASSWORD", ""),
     )  # fmt: skip
+    params = {"dk": int(day.strftime("%Y%m%d")), "day": day.isoformat()}
     try:
         with conn, conn.cursor() as cur:
-            cur.execute(MERGE_SQL, {"dk": int(day.strftime("%Y%m%d")), "day": day.isoformat()})
+            cur.execute(MERGE_SQL, params)
+            if has_stops:
+                cur.execute(MERGE_STOPS_SQL, params)
     finally:
         conn.close()
-    log.info("DWH: merged service date %s", day)
+    log.info("DWH: merged service date %s (stops=%s)", day, has_stops)
 
 
 def run(day: date) -> None:
@@ -179,7 +231,29 @@ def run(day: date) -> None:
         write_staging(tf.dim_line(routes, rides), "dim_line")
         write_staging(tf.fact_ride(rides), "fact_ride")
         write_staging(agg, "agg_line_daily")
-        merge_into_dwh(day)
+
+        planned_stops = read_raw(spark, "gtfs_ride_stops", day, PLANNED_STOPS_SCHEMA)
+        actual_stops = read_raw(spark, "siri_ride_stops", day, ACTUAL_STOPS_SCHEMA)
+        ride_stops = tf.silver_ride_stops(planned_stops, actual_stops, rides).cache()
+        has_stops = not ride_stops.isEmpty()
+        if has_stops:
+            log.info(
+                "Silver stops: %d planned stops, %d observed",
+                ride_stops.count(),
+                ride_stops.where("is_observed").count(),
+            )
+            write_lake(ride_stops, "silver/ride_stops", ["service_date"])
+            agg_stops = tf.agg_stop_daily(ride_stops)
+            write_lake(
+                agg_stops.withColumn("service_date", day_col),
+                "gold/agg_stop_daily",
+                ["service_date"],
+            )
+            write_staging(tf.dim_stop(ride_stops), "dim_stop")
+            write_staging(tf.fact_ride_stop(ride_stops), "fact_ride_stop")
+            write_staging(agg_stops, "agg_stop_daily")
+
+        merge_into_dwh(day, has_stops=has_stops)
     finally:
         spark.stop()
 

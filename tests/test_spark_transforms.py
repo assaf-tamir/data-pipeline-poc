@@ -204,3 +204,158 @@ def test_streaming_parse_and_windows(spark):
     first = windows[datetime(2026, 12, 15, 10, 0)]
     assert (first.pings, first.avg_speed_kmh, first.stopped_pct) == (2, 15.0, 50.0)
     assert windows[datetime(2026, 12, 15, 10, 5)].pings == 1
+
+
+PLANNED_STOPS_COLS = (
+    "id long, service_date string, gtfs_ride_id long, stop_sequence int, arrival_time string, "
+    "gtfs_stop__code int, gtfs_stop__name string, gtfs_stop__city string, "
+    "gtfs_stop__lat double, gtfs_stop__lon double"
+)
+ACTUAL_STOPS_COLS = (
+    "id long, siri_ride_id long, order int, "
+    "nearest_siri_vehicle_location__recorded_at_time string, "
+    "nearest_siri_vehicle_location__distance_from_siri_ride_stop_meters double"
+)
+
+
+@pytest.fixture
+def ride_stops(spark, rides):
+    planned_stops = spark.createDataFrame(
+        [
+            # ride 1 (siri 100): valid on-time observation (+3 min) with duplicate GPS
+            (
+                1001,
+                "2026-12-15",
+                1,
+                1,
+                "2026-12-15T06:00:00+00:00",
+                1000,
+                "Central Station",
+                "Tel Aviv",
+                32.055,
+                34.780,
+            ),
+            # ride 2 (siri 102): valid late observation (+10 min)
+            (
+                1002,
+                "2026-12-15",
+                2,
+                1,
+                "2026-12-15T08:00:00+00:00",
+                1000,
+                "Central Station",
+                "Tel Aviv",
+                32.055,
+                34.780,
+            ),
+            # ride 3 (siri 105): extreme delay (+150 min) -> flagged as delay_outlier
+            (
+                1003,
+                "2026-12-15",
+                3,
+                1,
+                "2026-12-15T10:00:00+00:00",
+                1000,
+                "Central Station",
+                "Tel Aviv",
+                32.055,
+                34.780,
+            ),
+            # ride 5 (missed): not observed; null stop_name verifies dim_stop prefers non-null
+            (
+                1004,
+                "2026-12-15",
+                5,
+                1,
+                "2026-12-15T12:00:00+00:00",
+                1000,
+                None,
+                None,
+                32.055,
+                34.780,
+            ),
+            # ride 4 (siri 103, line 20): GPS point > 200m away -> ignored; null stop_name
+            (
+                1005,
+                "2026-12-15",
+                4,
+                2,
+                "2026-12-15T22:45:00+00:00",
+                2000,
+                None,
+                None,
+                32.100,
+                34.800,
+            ),
+            # ride 999 (not in silver_rides): dropped by inner join
+            (
+                1006,
+                "2026-12-15",
+                999,
+                1,
+                "2026-12-15T06:00:00+00:00",
+                1000,
+                "Central Station",
+                "Tel Aviv",
+                32.055,
+                34.780,
+            ),
+        ],
+        PLANNED_STOPS_COLS,
+    )
+    actual_stops = spark.createDataFrame(
+        [
+            # duplicate for (100, 1): closer GPS point (35m) must win over 120m
+            (5001, 100, 1, "2026-12-15T06:02:00+00:00", 120.0),
+            (5002, 100, 1, "2026-12-15T06:03:00+00:00", 35.0),
+            (5003, 102, 1, "2026-12-15T08:10:00+00:00", 50.0),
+            (5004, 105, 1, "2026-12-15T12:30:00+00:00", 40.0),
+            (5005, 103, 2, "2026-12-15T22:50:00+00:00", 250.0),  # > 200m: dropped
+        ],
+        ACTUAL_STOPS_COLS,
+    )
+    return tf.silver_ride_stops(planned_stops, actual_stops, rides)
+
+
+def test_silver_ride_stops_join_distance_and_outliers(ride_stops):
+    by_id = {r.gtfs_ride_stop_id: r for r in ride_stops.collect()}
+    assert sorted(by_id) == [1001, 1002, 1003, 1004, 1005]
+
+    assert by_id[1001].is_observed and by_id[1001].gps_distance_m == 35.0
+    assert by_id[1001].arrival_delay_min == 3.0 and not by_id[1001].delay_outlier
+    assert by_id[1001].planned_arrival_hour == 8  # 06:00 UTC = 08:00 Israel winter
+
+    assert by_id[1002].arrival_delay_min == 10.0
+
+    assert by_id[1003].is_observed and by_id[1003].delay_outlier
+    assert by_id[1003].arrival_delay_min is None
+
+    assert not by_id[1004].is_observed and by_id[1004].actual_arrival is None
+
+    assert not by_id[1005].is_observed and by_id[1005].actual_arrival is None
+    assert by_id[1005].planned_arrival_hour == 0  # 22:45 UTC = 00:45 next day
+
+
+def test_dim_stop_and_fact_ride_stop(ride_stops):
+    stops = {r.stop_key: r for r in tf.dim_stop(ride_stops).collect()}
+    assert stops[1000].stop_name == "Central Station"
+    assert stops[1000].city == "Tel Aviv"
+    assert stops[2000].stop_name == "Stop 2000" and stops[2000].city is None
+
+    row = next(r for r in tf.fact_ride_stop(ride_stops).collect() if r.gtfs_ride_stop_id == 1001)
+    assert (row.date_key, row.line_key, row.operator_key, row.stop_key) == (20261215, 10, 5, 1000)
+
+
+def test_agg_stop_daily_kpis(ride_stops):
+    by_key = {(r.line_key, r.stop_key): r for r in tf.agg_stop_daily(ride_stops).collect()}
+
+    s1000 = by_key[(10, 1000)]
+    assert (s1000.planned_stops, s1000.observed_stops, s1000.valid_delay_stops) == (4, 3, 2)
+    assert s1000.avg_delay_min == 6.5  # outlier excluded
+    assert s1000.p90_delay_min == 10.0
+    assert (s1000.on_time_pct, s1000.late_5m_pct) == (50.0, 50.0)
+    assert s1000.date_key == 20261215
+
+    s2000 = by_key[(20, 2000)]
+    assert (s2000.planned_stops, s2000.observed_stops, s2000.valid_delay_stops) == (1, 0, 0)
+    assert s2000.avg_delay_min is None and s2000.on_time_pct is None

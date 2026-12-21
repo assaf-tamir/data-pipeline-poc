@@ -59,10 +59,46 @@ def extract(day: date) -> None:
         ("siri_rides", openbus.fetch_actual_rides, "id"),
         ("gtfs_routes", openbus.fetch_routes, "id"),
     ]
+    fetched: dict[str, list[dict[str, object]]] = {}
     for collection, fetch, id_field in sources:
         rows = fetch(session, day, lines)
-        docs = raw_zone.to_raw_docs(rows, id_field, day, f"stride{collection}")
+        fetched[collection] = rows
+        docs = raw_zone.to_raw_docs(rows, id_field, day, f"stride/{collection}")
         raw_zone.upsert_many(db[collection], docs)
+
+    if config.BATCH_STOP_MAX_LINES > 0:
+        stop_lines = set(lines[: config.BATCH_STOP_MAX_LINES])
+        stop_gtfs_ids = sorted(
+            {
+                int(r["id"])
+                for r in fetched["gtfs_rides"]
+                if r.get("id") is not None and r.get("gtfs_route__line_ref") in stop_lines
+            }
+        )
+        stop_gtfs_set = set(stop_gtfs_ids)
+        stop_siri_ids = sorted(
+            {
+                int(r["id"])
+                for r in fetched["siri_rides"]
+                if r.get("id") is not None and r.get("gtfs_ride_id") in stop_gtfs_set
+            }
+        )
+        log.info(
+            "Extracting stop-level schedules for top %d lines (%d GTFS rides, %d SIRI rides)",
+            len(stop_lines),
+            len(stop_gtfs_ids),
+            len(stop_siri_ids),
+        )
+        stop_sources = [
+            ("gtfs_ride_stops", openbus.fetch_planned_ride_stops, stop_gtfs_ids),
+            ("siri_ride_stops", openbus.fetch_actual_ride_stops, stop_siri_ids),
+        ]
+        for collection, fetch_stops, ride_ids in stop_sources:
+            if not ride_ids:
+                continue
+            rows = fetch_stops(session, day, ride_ids)
+            docs = raw_zone.to_raw_docs(rows, "id", day, f"stride/{collection}")
+            raw_zone.upsert_many(db[collection], docs)
 
 
 def check(day: date) -> None:
