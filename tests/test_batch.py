@@ -235,3 +235,22 @@ def test_top_lines_in_window_aggregates_all_days():
     assert raw_zone.top_lines_in_window(coll, DAY, 3, 2) == [5, 2]
     match = coll.pipeline[0]["$match"]["service_date"]["$in"]
     assert match == ["2026-12-15", "2026-12-14", "2026-12-13"]
+
+
+def test_replace_day_drops_docs_of_the_previous_run(monkeypatch):
+    calls = []
+
+    class FakeCollection:
+        name = "gtfs_rides"
+
+        def delete_many(self, query):
+            calls.append(("delete", query))
+
+            class Result:
+                deleted_count = 3
+
+            return Result()
+
+    monkeypatch.setattr(raw_zone, "upsert_many", lambda coll, docs: calls.append(("upsert", docs)))
+    raw_zone.replace_day(FakeCollection(), DAY, [{"_id": 1}])
+    assert calls == [("delete", {"service_date": "2026-12-15"}), ("upsert", [{"_id": 1}])]

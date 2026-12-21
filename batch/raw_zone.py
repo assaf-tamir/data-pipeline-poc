@@ -56,6 +56,16 @@ def upsert_many(collection: Collection, docs: list[dict[str, Any]]) -> int:
     return len(docs)
 
 
+def replace_day(collection: Collection, day: date, docs: list[dict[str, Any]]) -> int:
+    """Replaces all docs of one service date. Upserts alone would keep docs of a previous run
+    that are no longer in scope (e.g. rides of lines dropped from the analysed set), and
+    Spark reads the whole service date, so they would leak into the results."""
+    removed = collection.delete_many({"service_date": day.isoformat()}).deleted_count
+    if removed:
+        log.info("%s: removed %d docs of the previous run of %s", collection.name, removed, day)
+    return upsert_many(collection, docs)
+
+
 # ---------------------------------------------------------------- landing -> raw pings
 
 

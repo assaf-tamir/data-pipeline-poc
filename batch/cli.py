@@ -97,7 +97,7 @@ def extract(day: date) -> None:
             rows = kept
         fetched[collection] = rows
         docs = raw_zone.to_raw_docs(rows, id_field, day, f"stride/{collection}")
-        raw_zone.upsert_many(db[collection], docs)
+        raw_zone.replace_day(db[collection], day, docs)
 
     if config.BATCH_STOP_MAX_LINES > 0:
         stop_lines = set(lines[: config.BATCH_STOP_MAX_LINES])
@@ -131,11 +131,9 @@ def extract(day: date) -> None:
             ("siri_ride_stops", openbus.fetch_actual_ride_stops, stop_siri_ids),
         ]
         for collection, fetch_stops, ride_ids in stop_sources:
-            if not ride_ids:
-                continue
-            rows = fetch_stops(session, day, ride_ids)
+            rows = fetch_stops(session, day, ride_ids) if ride_ids else []
             docs = raw_zone.to_raw_docs(rows, "id", day, f"stride/{collection}")
-            raw_zone.upsert_many(db[collection], docs)
+            raw_zone.replace_day(db[collection], day, docs)
 
 
 def check(day: date) -> None:
