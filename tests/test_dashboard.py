@@ -277,7 +277,8 @@ def test_fetch_daily_trends(monkeypatch: pytest.MonkeyPatch) -> None:
     # Coverage far below the typical day (still being processed) is left out, not -1.7 min.
     assert not incomplete["stop_data_complete"]
     assert incomplete["avg_stop_delay_min"] is None and incomplete["stop_on_time_pct"] is None
-    assert captured["params"] == ("סופרבוס", "סופרבוס", "סופרבוס", "סופרבוס")
+    assert "lines_all_days" in captured["sql"]
+    assert captured["params"] == ("סופרבוס",) * 6
 
 
 def test_summarize_weekday_vs_weekend() -> None:

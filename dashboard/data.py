@@ -404,11 +404,20 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
             JOIN dwh.dim_operator o USING (operator_key)
             WHERE (%s IS NULL OR o.operator_name = %s)
             GROUP BY s.date_key
+        ),
+        line_set AS (
+            -- Distinct lines over all days: equal to the daily maximum when every day covers
+            -- the same line set (weekends only run a subset of it), larger when sets differ.
+            SELECT count(DISTINCT a.line_key)::int AS lines_all_days
+            FROM dwh.agg_line_daily a
+            JOIN dwh.dim_operator o USING (operator_key)
+            WHERE (%s IS NULL OR o.operator_name = %s)
         )
         SELECT d.full_date,
                d.day_name,
                d.is_weekend,
                l.analyzed_lines,
+               ls.lines_all_days,
                l.planned_rides,
                l.executed_rides,
                l.missed_rides,
@@ -421,9 +430,10 @@ def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]
         FROM line_daily l
         JOIN dwh.dim_date d USING (date_key)
         LEFT JOIN stop_daily st USING (date_key)
+        CROSS JOIN line_set ls
         ORDER BY d.full_date
     """
-    rows = query_rows(sql, (operator_name, operator_name, operator_name, operator_name))
+    rows = query_rows(sql, (operator_name,) * 6)
     return mask_incomplete_stop_days(rows)
 
 

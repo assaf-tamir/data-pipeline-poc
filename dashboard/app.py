@@ -516,10 +516,10 @@ def render_weekly_trends(trends_df: pd.DataFrame) -> None:
             "מהיום הטיפוסי (הנתונים עדיין בעיבוד ב־OpenBus), ולכן הוא אינו נכלל בממוצעי "
             "האיחור. הריצו את היום מחדש בעוד יומיים."
         )
-    if trends_df["analyzed_lines"].nunique() > 1:
+    if int(trends_df["lines_all_days"].max()) > int(trends_df["analyzed_lines"].max()):
         st.caption(
-            "מספר הקווים שנותחו משתנה בין הימים, ולכן ההשוואה בין ימים היא בקירוב. "
-            "לקבוצת קווים קבועה הגדירו BATCH_LINE_REFS."
+            "בכל יום נותחה קבוצת קווים אחרת (הקווים העמוסים של אותו יום), ולכן ההשוואה בין "
+            "ימים היא בקירוב. לקבוצת קווים קבועה הגדירו BATCH_LINE_REFS."
         )
 
     col_left, col_right = st.columns(2)
