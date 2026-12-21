@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from contextlib import closing
 from datetime import date
@@ -340,3 +341,113 @@ def fetch_stop_delays(
         LIMIT %s
     """
     return query_rows(sql, (service_date, operator_name, operator_name, limit))
+
+
+def fetch_daily_trends(operator_name: str | None = None) -> list[dict[str, Any]]:
+    """Return multi-day ride and stop-delay KPIs across all loaded service dates."""
+    sql = """
+        WITH line_daily AS (
+            SELECT a.date_key,
+                   sum(a.planned_rides)::int AS planned_rides,
+                   sum(a.executed_rides)::int AS executed_rides,
+                   sum(a.missed_rides)::int AS missed_rides,
+                   round(
+                       100.0 * sum(a.missed_rides) / nullif(sum(a.planned_rides), 0), 2
+                   ) AS missed_pct,
+                   round(
+                       sum(a.avg_duration_delta_min * a.executed_rides)
+                       / nullif(
+                           sum(a.executed_rides) FILTER (
+                               WHERE a.avg_duration_delta_min IS NOT NULL
+                           ),
+                           0
+                       ),
+                       1
+                   ) AS avg_duration_delta_min
+            FROM dwh.agg_line_daily a
+            JOIN dwh.dim_operator o USING (operator_key)
+            WHERE (%s IS NULL OR o.operator_name = %s)
+            GROUP BY a.date_key
+        ),
+        stop_daily AS (
+            SELECT s.date_key,
+                   sum(s.valid_delay_stops)::int AS valid_delay_stops,
+                   round(
+                       sum(s.avg_delay_min * s.valid_delay_stops)
+                       / nullif(
+                           sum(s.valid_delay_stops) FILTER (WHERE s.avg_delay_min IS NOT NULL),
+                           0
+                       ),
+                       1
+                   ) AS avg_stop_delay_min,
+                   round(
+                       sum(s.on_time_pct * s.valid_delay_stops)
+                       / nullif(
+                           sum(s.valid_delay_stops) FILTER (WHERE s.on_time_pct IS NOT NULL),
+                           0
+                       ),
+                       1
+                   ) AS stop_on_time_pct
+            FROM dwh.agg_stop_daily s
+            JOIN dwh.dim_operator o USING (operator_key)
+            WHERE (%s IS NULL OR o.operator_name = %s)
+            GROUP BY s.date_key
+        )
+        SELECT d.full_date,
+               d.day_name,
+               d.is_weekend,
+               l.planned_rides,
+               l.executed_rides,
+               l.missed_rides,
+               l.missed_pct,
+               l.avg_duration_delta_min,
+               coalesce(st.valid_delay_stops, 0) AS valid_delay_stops,
+               st.avg_stop_delay_min,
+               st.stop_on_time_pct
+        FROM line_daily l
+        JOIN dwh.dim_date d USING (date_key)
+        LEFT JOIN stop_daily st USING (date_key)
+        ORDER BY d.full_date
+    """
+    return query_rows(sql, (operator_name, operator_name, operator_name, operator_name))
+
+
+def summarize_weekday_vs_weekend(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate daily trend rows into Weekday (Sun-Thu) vs. Weekend (Fri-Sat) buckets."""
+    buckets: dict[bool, list[dict[str, Any]]] = {False: [], True: []}
+    for row in rows:
+        buckets[bool(row.get("is_weekend"))].append(row)
+
+    summary: list[dict[str, Any]] = []
+    for is_weekend, label in ((False, "ימי חול (א׳–ה׳)"), (True, "סוף שבוע (שישי–שבת)")):
+        group = buckets[is_weekend]
+        if not group:
+            continue
+        days = len(group)
+        planned = sum(int(r.get("planned_rides") or 0) for r in group)
+        missed = sum(int(r.get("missed_rides") or 0) for r in group)
+        deltas = [
+            float(r["avg_duration_delta_min"])
+            for r in group
+            if r.get("avg_duration_delta_min") is not None
+            and not math.isnan(float(r["avg_duration_delta_min"]))
+        ]
+        stop_delays = [
+            float(r["avg_stop_delay_min"])
+            for r in group
+            if r.get("avg_stop_delay_min") is not None
+            and not math.isnan(float(r["avg_stop_delay_min"]))
+        ]
+        summary.append(
+            {
+                "period_type": label,
+                "days": days,
+                "avg_daily_planned": round(planned / days),
+                "missed_pct": round(100.0 * missed / planned, 2) if planned else 0.0,
+                "avg_duration_delta_min": round(sum(deltas) / len(deltas), 1) if deltas else None,
+                "avg_stop_delay_min": (
+                    round(sum(stop_delays) / len(stop_delays), 1) if stop_delays else None
+                ),
+            }
+        )
+    return summary
