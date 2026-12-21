@@ -209,20 +209,21 @@ services:
       kafka:
         condition: service_healthy
 
-  # ThreatFox -> Kafka. Needs ABUSECH_AUTH_KEY in .env, so it is opt-in:
-  #   docker compose --profile cyber up -d
+  # .env.example enables this profile when ABUSECH_AUTH_KEY is set.
+  # Pass only producer settings, keeping database credentials out of this container.
   cyber-producer:
     <<: *pipeline
     container_name: poc-cyber-producer
     command: ["python", "-m", "poc_cyber.cyber_producer"]
     profiles: ["cyber"]
-    env_file:
-      - path: .env
-        required: false
     environment:
       <<: *pipeline-env
       SERVICE_NAME: cyber-producer
+      ABUSECH_AUTH_KEY: ${ABUSECH_AUTH_KEY:-}
+      CYBER_TOPIC: ${CYBER_TOPIC:-cyber.threats}
+      CYBER_LIMIT: ${CYBER_LIMIT:-150}
       CYBER_INTERVAL_SEC: ${CYBER_INTERVAL_SEC:-900}
+      LOG_INDEX: ${LOG_INDEX:-pipeline-logs}
     depends_on:
       kafka:
         condition: service_healthy
