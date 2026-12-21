@@ -169,18 +169,26 @@ def test_fetch_live_buses_filters_and_handles_errors(monkeypatch: pytest.MonkeyP
     assert data.fetch_live_buses(es_url="http://es:9200") == []
 
 
+def test_line_location_url() -> None:
+    assert data.line_location_url({"lat": 32.082250833, "lon": 34.835709}) == (
+        "https://www.google.com/maps/search/?api=1&query=32.08225,34.83571"
+    )
+    for location in (None, {}, {"lat": 32}, {"lat": None, "lon": 35}, {"lat": 32, "lon": 181}):
+        assert data.line_location_url(location) is None
+
+
 def test_fetch_live_line_speeds_sorts_desc(monkeypatch: pytest.MonkeyPatch) -> None:
-    payload = {
-        "hits": {
-            "hits": [
-                {"_source": {"line_number": "1", "window_end": "2026-12-20T12:05:00Z"}},
-                {"_source": {"line_number": "2", "window_end": "2026-12-20T12:15:00Z"}},
-            ]
-        }
-    }
-    monkeypatch.setattr(data.requests, "post", lambda *_a, **_kw: _FakeResponse(200, payload))
-    rows = data.fetch_live_line_speeds(es_url="http://es:9200")
-    assert [r["line_number"] for r in rows] == ["2", "1"]
+    def fake_post(url: str, json: dict[str, Any], timeout: int) -> _FakeResponse:
+        assert url == "http://es:9200/poc-transit-line-speed/_search"
+        assert json["size"] == 1
+        # Sorting a capped result locally cannot recover a newer window outside that page.
+        assert json["sort"] == [{"window_end": {"order": "desc"}}]
+        latest = {"line_number": "2", "window_end": "2026-12-21T12:15:00Z"}
+        return _FakeResponse(200, {"hits": {"hits": [{"_source": latest}]}})
+
+    monkeypatch.setattr(data.requests, "post", fake_post)
+    rows = data.fetch_live_line_speeds(limit=1, es_url="http://es:9200")
+    assert [r["line_number"] for r in rows] == ["2"]
 
 
 def test_delay_to_rgb() -> None:

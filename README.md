@@ -483,6 +483,20 @@ LIMIT 10;
 
 ---
 
+### הדגמה מודרכת של חמש דקות
+
+לסקירה בלי Docker אפשר לפתוח את [המצגת הסופית ב־PDF](docs/presentation/Final/Israel_Transit_Naya_Final.pdf), להוריד את [קובץ PowerPoint עם הערות הדובר](docs/presentation/Final/Israel_Transit_Naya_Final.pptx) ולעיין ב[תרשימי הארכיטקטורה וה־ERD](docs/presentation/Final/Architecture-and-ERD.pdf). אחרי הורדת הפרויקט פתחו בדפדפן את [דף ההגשה](docs/presentation/Final/Start.html) או את [גיבוי ההדגמה](docs/presentation/Final/Offline-demo.html).
+
+המצגת מתעדת את המדגם המקורי של 25,627 נסיעות. [דוח התוצאות המעודכן](docs/results.md) מתייחס להרצה נפרדת עם קבוצת קווים קבועה וסף כיסוי יחסי לתחנות. לכן המדדים בהרצה חדשה יכולים להיות שונים מאלה שבמצגת.
+
+במחשב Windows עם Docker Desktop ו־Python 3.10 ומעלה, הריצו משורש הפרויקט אחרי הקמת הסביבה וטעינת נתוני 15 בדצמבר 2026 עבור קו 143.
+
+```powershell
+.\docs\presentation\Live-Demo.cmd
+```
+
+[מדריך ההדגמה](docs/presentation/Live-Demo.md) מפרט את השלבים ואת בדיקות המוכנות. ההפעלה בודקת את הנתונים הקיימים ומציגה את תוצאות הבדיקות בדפדפן. היא אינה טוענת נתונים היסטוריים. אפשר להיעזר גם ב[שאלות ותשובות על הארכיטקטורה](docs/q_a.md).
+
 ### איך עובדים על הקוד (Git workflow)
 
 - `main` תמיד במצב שעובד. כל שינוי נעשה ב־branch נפרד ונכנס דרך **Pull Request**.

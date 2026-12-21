@@ -7,7 +7,7 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 RUN pip install --no-cache-dir \
-    "streamlit>=1.40,<2" \
+    "streamlit>=1.65,<2" \
     "psycopg2-binary==2.9.10" \
     "requests==2.32.3" \
     "python-dotenv>=1.0"
