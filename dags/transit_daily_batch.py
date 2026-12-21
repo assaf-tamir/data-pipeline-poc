@@ -1,14 +1,15 @@
 """Daily batch for the transit track: planned vs. actual rides of the busiest lines.
 
-    load_pings ─► extract_plan_actual ─► spark_batch_etl ─► data_quality
+    load_pings ──▶ extract_plan_actual ──▶ spark_batch_etl ──▶ data_quality
 
     load_pings           landing NDJSON (written by the stream) -> Mongo raw.vehicle_pings
-    extract_plan_actual  OpenBus GTFS plan + SIRI actual + routes -> Mongo raw zone
+    extract_plan_actual  OpenBus GTFS/SIRI rides, stops & routes -> Mongo raw zone
     spark_batch_etl      Mongo -> MinIO Parquet (silver/gold) + Postgres star schema
-    data_quality         reconciliation and sanity checks on the warehouse
+    data_quality         8 reconciliation and sanity checks on the warehouse
 
-Runs at 03:00 Israel time for the service day that just ended (`ds`). To process another
-day - e.g. today's partial data for a demo - trigger with config {"service_date": "YYYY-MM-DD"}.
+Runs at 07:00 Israel time for the service day that just ended (`ds`), after the ~04:00
+night tail and OpenBus Stride's overnight GTFS-SIRI matching job finish. To process another
+day - e.g. a historical backfill - trigger with config {"service_date": "YYYY-MM-DD"}.
 Every task is idempotent, so retries and re-runs of a day are safe.
 """
 
@@ -36,7 +37,7 @@ def step(task_id: str, command: str, **kwargs) -> BashOperator:  # type: ignore[
 with DAG(
     dag_id="transit_daily_batch",
     description="OpenBus plan vs. actual -> Mongo -> Spark -> MinIO + Postgres star schema",
-    schedule="0 3 * * *",
+    schedule="0 7 * * *",
     start_date=pendulum.datetime(2026, 12, 1, tz="Asia/Jerusalem"),
     catchup=False,
     max_active_runs=1,
