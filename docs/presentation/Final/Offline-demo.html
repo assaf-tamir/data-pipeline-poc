@@ -1,0 +1,36 @@
+<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ניטור תחבורה ציבורית בישראל</title><style>
+*{box-sizing:border-box}body{background:#f2f7fa;color:#0a2339;margin:auto;font:18px/1.52 Arial,sans-serif}
+header{background:#0a2339;color:#fff;padding:14px 4vw;display:flex;align-items:center;flex-wrap:wrap;gap:14px}h1{font-size:23px;margin:0}header span{color:#4BE0BD}
+article{max-width:910px;margin:24px auto;background:white;padding:20px 28px;break-inside:avoid;border-top:4px solid #00786e}h2{margin:0;font-size:22px}strong{color:#00786e}p{margin:9px 0}
+nav{display:flex;gap:8px;flex-wrap:wrap;background:white;padding:9px 3vw}button{background:#e6f6f3;color:#075e56;border:0;padding:9px 13px;font:bold 16px Arial;cursor:pointer}button.active{background:#00786e;color:white}
+main{max-width:1480px;margin:16px auto;padding:0 20px}img{width:100%;display:block;object-fit:contain;background:white;max-height:calc(100vh - 190px);cursor:zoom-in}img.zoom{max-height:none;cursor:zoom-out}
+pre{direction:ltr;text-align:left;padding:20px;background:#0a2339;color:#4BE0BD;overflow:auto;font:clamp(12px,1.26vw,17px)/2.25 Consolas,monospace}
+@media print{header{color:#0a2339}body{font-size:15px}article{margin:12px auto;padding:12px 8px}}
+</style><header><h1>ניטור תחבורה ציבורית בישראל</h1><span>צילומי מסך להדגמה ללא חיבור לרשת</span></header><nav></nav>
+<main><h2></h2><p>עברו בין המסכים בעזרת מקשי החצים. לחצו על צילום להגדלה.</p><img alt=""><pre hidden>2026-12-21 11:15:47,695 INFO    batch.quality | [OK] fact_ride has rows for the day: 0 violation(s)
+2026-12-21 11:15:47,696 INFO    batch.quality | [OK] agg_line_daily has rows for the day: 0 violation(s)
+2026-12-21 11:15:47,700 INFO    batch.quality | [OK] agg planned/executed match fact_ride per line: 0 violation(s)
+2026-12-21 11:15:47,707 INFO    batch.quality | [OK] executed rides have a SIRI ride and a plausible duration: 0 violation(s)
+2026-12-21 11:15:47,713 INFO    batch.quality | [OK] planned rides start on the service day (local time, incl. night tail): 0 violation(s)
+2026-12-21 11:15:47,737 INFO    batch.quality | [OK] agg_stop_daily counts match fact_ride_stop: 0 violation(s)
+2026-12-21 11:15:47,743 INFO    batch.quality | [OK] stop arrival delays within plausible bounds: 0 violation(s)
+2026-12-21 11:15:47,750 INFO    batch.quality | [OK] observed ride stops within GPS distance threshold: 0 violation(s)
+</pre></main>
+<script>
+const data=[["Airflow", "06-airflow.png", "הריצות האחרונות של תהליך הטעינה היומי"], ["בדיקות איכות", "", "שמונה בדיקות ללא הפרות ליום השירות 20.12.2026"], ["מגמות", "03-trends-full.png", "שמונה ימי שירות, 13 עד 20 בדצמבר 2026"], ["מפת תחנות", "02-stops.png", "קו 143 ביום 15.12.2026 • ממוצעי איחור בתחנות הקו"], ["דירוג תחנות", "02-stops-full.png", "תחנות לפי איחור ממוצע בקו 143"], ["מפעילים", "01-operators.png", "השוואת מפעילים ונסיעות חסרות"], ["פילוח שעתי", "04-hourly.png", "נסיעות ללא התאמה וחריגה ממשך הנסיעה המתוכנן"], ["מיקומים ומהירות", "05-live-full.png", "צילום מטאב המפה החיה ומחלונות המהירות"], ["Kibana", "08-kibana.png", "מפת האוטובוסים ב־Kibana"], ["לוגים", "09-logs.png", "לוגי היישום ב־Discover לפי שירות וזמן"], ["Kafka UI", "10-kafka.png", "נושאים ומספר הודעות ב־Kafka"]],nav=document.querySelector('nav'),img=document.querySelector('img'),log=document.querySelector('pre')
+let now=0
+function show(j){
+  now=(j+data.length)%data.length
+  const [label,file,title]=data[now]
+  document.querySelector('h2').textContent=title
+  Array.from(nav.children).forEach((b,k)=>b.classList.toggle('active',k===now))
+  img.style.display=file?'block':'none'
+  log.hidden=!!file
+  if(file){img.className='';img.src='demo/'+file;img.alt=label}
+  window.scrollTo(0,0)
+}
+data.forEach(([k],j)=>{let b=document.createElement('button');b.textContent=k;b.onclick=()=>show(j);nav.append(b)})
+document.onkeydown=e=>{if(e.key==='ArrowLeft')show(now+1);if(e.key==='ArrowRight')show(now-1)}
+img.onclick=()=>img.classList.toggle('zoom')
+show(0)
+</script></html>

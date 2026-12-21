@@ -250,13 +250,26 @@ def fetch_live_buses(
     return deduplicate_latest_buses(hits)
 
 
+def line_location_url(location: Any) -> str | None:
+    """Link to the mean position of a line during a single time window."""
+    if not isinstance(location, dict):
+        return None
+    try:
+        lat, lon = float(location["lat"]), float(location["lon"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return f"https://www.google.com/maps/search/?api=1&query={lat:.5f},{lon:.5f}"
+
+
 def fetch_live_line_speeds(
     limit: int = 50,
     es_url: str | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch recent 5-minute Spark Streaming line metrics from Elasticsearch."""
     base_url = (es_url or get_es_url()).rstrip("/")
-    body = {"size": limit, "query": {"match_all": {}}}
+    body = {"size": limit, "sort": [{"window_end": {"order": "desc"}}]}
     try:
         resp = requests.post(
             f"{base_url}/poc-transit-line-speed/_search",
@@ -269,10 +282,7 @@ def fetch_live_line_speeds(
     except requests.RequestException:
         return []
 
-    docs = [hit.get("_source", {}) for hit in resp.json().get("hits", {}).get("hits", [])]
-    if docs and "window_end" in docs[0]:
-        docs.sort(key=lambda d: str(d.get("window_end", "")), reverse=True)
-    return docs
+    return [hit.get("_source", {}) for hit in resp.json().get("hits", {}).get("hits", [])]
 
 
 DELAY_COLORS_RGB: dict[str, list[int]] = {

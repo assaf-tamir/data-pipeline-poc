@@ -1,0 +1,29 @@
+<!doctype html><html lang="he" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ניטור תחבורה ציבורית בישראל</title><style>
+*{box-sizing:border-box}body{background:#f2f7fa;color:#0a2339;margin:auto;font:18px/1.52 Arial,sans-serif}
+header{background:#0a2339;color:#fff;padding:14px 4vw;display:flex;align-items:center;flex-wrap:wrap;gap:14px}h1{font-size:23px;margin:0}header span{color:#4BE0BD}
+article{max-width:910px;margin:24px auto;background:white;padding:20px 28px;break-inside:avoid;border-top:4px solid #00786e}h2{margin:0;font-size:22px}strong{color:#00786e}p{margin:9px 0}
+nav{display:flex;gap:8px;flex-wrap:wrap;background:white;padding:9px 3vw}button{background:#e6f6f3;color:#075e56;border:0;padding:9px 13px;font:bold 16px Arial;cursor:pointer}button.active{background:#00786e;color:white}
+main{max-width:1480px;margin:16px auto;padding:0 20px}img{width:100%;display:block;object-fit:contain;background:white;max-height:calc(100vh - 190px);cursor:zoom-in}img.zoom{max-height:none;cursor:zoom-out}
+pre{direction:ltr;text-align:left;padding:20px;background:#0a2339;color:#4BE0BD;overflow:auto;font:clamp(12px,1.26vw,17px)/2.25 Consolas,monospace}
+@media print{header{color:#0a2339}body{font-size:15px}article{margin:12px auto;padding:12px 8px}}
+a{color:#075e56}li{margin:8px}table{border-collapse:collapse;width:100%}td{border-bottom:1px solid #d2dfe7;padding:7px}td:first-child{direction:ltr;text-align:right;font-weight:bold;color:#00786e;white-space:nowrap}</style>
+<header><h1>ניטור תחבורה ציבורית בישראל</h1><span>אסף ויעקב  /  Naya College  /  10 בפברואר 2027</span></header>
+<article><h2>חומרי הפרויקט</h2>
+<ul>
+<li><a href="https://github.com/assaf-tamir/data-pipeline-poc">המאגר הציבורי ב־GitHub</a> · <a href="https://github.com/assaf-tamir/data-pipeline-poc/tree/a84d461bd7fcb564a80ce1ac026661cb568fc500">גרסת הקוד בעת הכנת המצגת</a> · <a href="https://github.com/assaf-tamir/data-pipeline-poc/actions/runs/50795830572">תוצאות CI בעת הכנת המצגת</a></li>
+<li><a href="Israel_Transit_Naya_Final.pptx">מצגת PowerPoint עם הערות דובר</a> · <a href="Israel_Transit_Naya_Final.pdf">מצגת PDF</a> · <a href="Architecture-and-ERD.pdf">מסמך ארכיטקטורה ותרשים קשרי הטבלאות</a></li>
+<li><a href="Speaker-notes.html">הערות דובר לפי שקף</a> · <a href="Offline-demo.html">הדגמה ללא רשת עם 11 מסכים</a></li>
+</ul>
+<p>כדי להשתמש בגיבוי יש לחלץ את כל קובצי החבילה יחד. הקישורים לשירותים בשקף 11 נפתחים במחשב שמריץ את Docker.</p></article>
+<article><h2>חלוקת הצגה מוצעת לחזרה של 14 דקות וחצי</h2>
+<table>
+<tr><td>00:00–04:10</td><td>אסף, שקפים 1 עד 5. נסיעה בקו 143, מקורות המידע ושני ערוצי העיבוד.</td></tr>
+<tr><td>04:10–09:00</td><td>יעקב, שקפים 6 עד 10. מחסן הנתונים, תזמור, תקלות, ממצאים ובדיקות.</td></tr>
+<tr><td>09:00–10:45</td><td>יעקב, שקף 11. משימה ירוקה ב־Airflow, לוג בדיקות האיכות ומגמות לאורך זמן.</td></tr>
+<tr><td>10:45–14:00</td><td>אסף, שקף 11. בחירת 15.12.2026 וקו 143, מפעילים ופילוח שעתי, רענון טאב 5, מפות ולוגים ב־Kibana והודעות ב־Kafka UI.</td></tr>
+<tr><td>14:00–14:30</td><td>שניכם, שקף 12. חזרה לנסיעה הראשונה ושאלות.</td></tr>
+</table></article>
+<article><h2>איך לקרוא את הנתונים</h2>
+<p>שקפי הממצאים מציגים מדגם קבוע של קווים נבחרים מ־13 עד 20 בדצמבר 2026. מתוך 25,627 נסיעות מתוכננות, ל־1,140 לא נמצא דיווח תואם. ייתכן פער בדיווח או בשידוך. אין להסיק שכל הנסיעות הללו בוטלו. הרכב הקווים משתנה בין הימים.</p>
+<p>בניתוח התחנות חילקנו את מספר אירועי התחנה שנצפו במספר המתוכנן. ב־13, 15 ו־18 בדצמבר הגיע הכיסוי ל־20% לפחות. ממוצע האיחור המשוקלל לפי מספר התצפיות התקפות בימים האלה הוא 11.1 דקות. ב־20 בדצמבר נצפו רק 126 מתוך 42,071 אירועים מתוכננים, ולכן יום זה נכלל בספירת הנסיעות בלבד.</p>
+<p>המצגת והצילומים מתעדים את המדגם המקורי עם סף כיסוי של 20%. בגרסה המעודכנת נבדק הכיסוי ביחס לחציון ימי השירות, וניתן להגדיר קבוצת קווים קבועה באמצעות BATCH_LINE_REFS. לכן תוצאות הרצה נוספת עשויות להשתנות.</p></article></html>

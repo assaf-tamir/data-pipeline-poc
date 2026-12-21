@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>הדגמה חיה • ניטור תחבורה ציבורית בישראל</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#102d44;background:#f0f5f7;font:17px/1.45 Arial,sans-serif}
+header,footer,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{background:#0b2940;color:white;padding:13px 3vw}
+h1,h2,p{margin:0}h1{font-size:21px}h2{font-size:24px}p{color:#425c6c}
+header b{color:#57dec3;border-left:1px solid #587284;padding-left:15px}
+button,a{font:inherit;font-weight:bold;cursor:pointer;border:none;border-radius:7px;
+  background:#e2efef;color:#075e5b;text-decoration:none;padding:8px 15px}
+button:hover,a:hover{box-shadow:inset 0 0 0 2px #28b49f}
+button:disabled{opacity:.44;cursor:default}button:focus-visible,a:focus-visible{outline:3px solid #e69f34}
+.primary,nav .active{background:#00786e;color:white}
+header button,header a{background:#1b4059;color:white;font-size:15px}
+#time{direction:ltr;font:bold 22px Consolas,monospace;color:#77efce}
+.push{margin-inline-start:auto}nav{background:white;padding:8px 3vw;gap:5px;border-bottom:1px solid #d7e4ec}
+nav button{background:white;font-size:16px;color:#405669}
+main{padding:14px 3vw 8px}#cue{padding-block:0 12px}
+#speaker{color:#006b61;font-weight:bold}#note{padding-top:4px}
+#stage{background:white;border:1px solid #d0dfe7;border-radius:12px;overflow:hidden}
+iframe{border:0;width:100%;height:calc(100vh - 290px);min-height:416px;display:block}
+article{padding:clamp(18px,3vw,50px);max-width:1220px;margin:auto}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:18px 0}
+.cards div{border:1px solid #d5e3e5;border-radius:9px;padding:18px;background:#f6fafb}
+.cards strong{display:block;font-size:34px;color:#006d62;font-variant-numeric:tabular-nums}
+.check{display:flex;gap:15px;align-items:center;padding:9px 2px;border-bottom:1px solid #e4ecee}
+.check span{color:#00786e;font-weight:bold}
+.bad,.check .bad,.cards .bad{color:#a53620}
+article p{margin:12px 0 20px}footer{padding:5px 3vw 12px;color:#496573;font-size:16px}
+#warning:not(:empty){background:#fff0ca;color:#773900;padding:6px 3vw}
+@media(max-width:800px){nav{flex-wrap:nowrap;overflow:auto}nav button{white-space:nowrap}h1{font-size:17px}footer span{display:none}}
+</style>
+<header>
+  <b>קו 143</b><h1>ניטור תחבורה ציבורית בישראל</h1>
+  <div class="push row"><span id="time">05:00</span><button id="clock">הפעלת טיימר</button>
+  <button id="reset">איפוס</button><a href="Final/Offline-demo.html" target="_blank" rel="noopener">גיבוי ללא רשת ↗</a></div>
+</header>
+<nav aria-label="שלבי ההדגמה"></nav>
+<div id="warning" role="status"></div>
+<main>
+  <section id="cue">
+    <div class="row"><span id="speaker"></span><h2 id="title"></h2>
+      <a class="push primary" id="open" target="_blank" rel="noopener"></a></div>
+    <p id="note"></p>
+  </section>
+  <section id="stage"></section>
+</main>
+<footer><button id="back">→ הקודם</button><button class="primary" id="next">הבא ←</button>
+  <span>אפשר לעבור בין השלבים בחיצי המקלדת. חזרו מהמסכים החיצוניים עם Ctrl+W.</span>
+  <span class="push" id="stamp"></span>
+</footer>
+<script>
+const data = /*DEMO_DATA*/;
+const el = id => document.getElementById(id);
+const views = [
+  ['איכות','00:00–00:50','האם נתוני יום השירות תקינים?',
+   'פתחו ב־Airflow ריצה שהסתיימה והראו את משימת data_quality. כאן מוצגות תוצאות הבדיקות שהורצו בפתיחת ההדגמה.', 'airflow','Airflow'],
+  ['מגמות','00:50–01:45','איך משתנה השירות בין ימי חול לסוף השבוע?',
+   'גללו לטבלת ההשוואה. נסיעה חסרה היא נסיעה ללא התאמה לדיווח ביצוע. הרכב הקווים משתנה בין הימים.', 'trends'],
+  ['תחנות','01:45–02:45','איפה מצטבר האיחור בקו 143?',
+   'הציגו את המפה ל־15 בדצמבר 2026. עברו עם העכבר על תחנות בצבעים שונים והשוו את האיחור הממוצע ואת מספר התצפיות.', 'stops'],
+  ['מפעילים','02:45–03:20','אצל איזה מפעיל שיעור הנסיעות החסרות גבוה ב־15 בדצמבר?',
+   'השוו את האחוזים למספר הנסיעות המתוכננות. גללו לדירוג הקווים ובדקו אם קו מסוים בולט.', 'operators'],
+  ['שעות','03:20–04:00','באילו שעות נפתח הפער בין תכנון לביצוע?',
+   'השוו בין שיעור הנסיעות החסרות לחריגה הממוצעת במשך הנסיעה ביום השירות 15.12.2026.', 'hourly'],
+  ['מפה חיה','04:00–04:30','איפה נמצאים האוטובוסים עכשיו?',
+   'הציגו את המיקומים האחרונים ואת חלונות המהירות של חמש דקות. המפיק דוגם כל דקה. לחצו שוב על ״מפה חיה״ כדי לטעון את התצוגה מחדש.', 'live'],
+  ['מפות ולוגים','04:30–04:45','איך בודקים שההודעות נקלטו?',
+   'פתחו את מפת האוטובוסים ב־Kibana ועברו ללוגים של es-sink. בחרו טווח של 15 דקות אחרונות.', 'kibana','Kibana Maps'],
+  ['הודעות','04:45–05:00','מאיפה הגיעו נקודות המפה?',
+   'פתחו את הנושא transit.buses ב־Kafka UI והראו הודעה עם זמן, קו ומיקום. חזרו לשקף הסיכום.', 'kafka','Kafka UI']
+];
+const labels=['קיימות נסיעות ליום השירות','קיימים סיכומים לפי קו','ספירות התכנון והביצוע תואמות לפירוט הנסיעות','לנסיעות שבוצעו יש דיווח ומשך תקין','מועדי היציאה שייכים ליום השירות','סיכומי התחנות תואמים לאירועי התחנה','האיחורים בטווח הסביר','מיקום הרכב קרוב לתחנה בעת ההגעה'];
+const counts=Object.values(data.counts);
+const failures=data.checks.filter(([,n])=>n!==0).length;
+const warnings=[];
+if(failures) warnings.push('נמצאו חריגות בבדיקות האיכות. בדקו את שלב האיכות לפני ההצגה.');
+if(counts.includes(0)) warnings.push('חסר מידע עדכני באחד מזרמי הנתונים. בדקו את המפה או עברו לגיבוי.');
+el('warning').textContent=warnings.join(' ');
+el('stamp').textContent='בדיקת הפעלה • '+data.time;
+const nav=document.querySelector('nav');
+let index=0, elapsed=0, started=null;
+function cards(titles,values){
+  const box=document.createElement('div'); box.className='cards';
+  titles.forEach((label,i)=>{
+    const card=document.createElement('div'), value=document.createElement('strong');
+    value.textContent=Number(values[i]).toLocaleString('en-US');
+    if(!values[i])value.className='bad';
+    card.append(label,value); box.append(card);
+  });
+  return box;
+}
+function show(i){
+  index=i;
+  const [label,range,title,note,view,external]=views[i];
+  [...nav.children].forEach((b,j)=>b.classList.toggle('active',j===i));
+  el('speaker').textContent=(i<2?'יעקב':'אסף')+'  ·  \u2066'+range+'\u2069';
+  el('title').textContent=title; el('note').textContent=note;
+  el('back').disabled=i===0; el('next').textContent=i===views.length-1?'חזרה להתחלה':'הבא ←';
+  const stage=el('stage'), link=el('open');stage.replaceChildren();
+  link.textContent=(external?'פתיחת '+external:'פתיחה בטאב נפרד')+' ↗';
+  if(!external){
+    const url=new URL(data.dashboard);
+    url.searchParams.set('view',view);
+    if(view!=='live')url.searchParams.set('date',data.day);
+    if(view==='stops')url.searchParams.set('line',data.line);
+    link.href=url.href;
+    url.searchParams.set('embed','true');
+    url.searchParams.set('focus','1');
+    const frame=document.createElement('iframe');frame.title=label;frame.src=url.href;
+    stage.append(frame);
+  }else{
+    link.href=data[view];
+    const panel=document.createElement('article'), h=document.createElement('h2');
+    stage.append(panel);panel.append(h);
+    if(i===0){
+      h.textContent='יום שירות 15.12.2026  ·  '+(data.checks.length-failures)+' מתוך '+data.checks.length+' בדיקות עברו';
+      data.checks.forEach(([name,n],j)=>{
+        const row=document.createElement('div'), state=document.createElement('span');
+        row.className='check';row.title=name;state.textContent=n?'חריגות '+n:'✓ תקין';
+        if(n)state.className='bad';
+        row.append(state,labels[j]||name);panel.append(row);
+      });
+    }else{
+      h.textContent='מסמכים ב־Elasticsearch ב־20 הדקות שקדמו לבדיקה';
+      panel.append(cards(['דיווחי מיקום','חלונות מהירות לפי קו','רשומות לוג'],counts));
+      const p=document.createElement('p');
+      p.textContent='הספירות נמדדו בעת ההפעלה. בממשקים החיצוניים אפשר לבדוק את ההודעות העדכניות ביותר.';
+      panel.append(p);
+      const a=document.createElement('a');a.target='_blank';a.rel='noopener';
+      a.href=i===6?data.logs:data.kafka;
+      a.textContent=i===6?'פתיחת הלוגים ב־Discover ↗':'פתיחת רשימת הנושאים ↗';panel.append(a);
+    }
+  }
+  window.scrollTo(0,0);
+}
+views.forEach(([label],i)=>{
+  const b=document.createElement('button'); b.textContent=(i+1)+' · '+label;
+  b.onclick=()=>show(i);nav.append(b);
+});
+el('next').onclick=()=>show((index+1)%views.length);
+el('back').onclick=()=>show(Math.max(0,index-1));
+document.addEventListener('keydown',e=>{
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.key==='ArrowLeft')el('next').click();
+  if(e.key==='ArrowRight')el('back').click();
+});
+function tick(){
+  const left=Math.max(0,300-Math.floor((elapsed+(started===null?0:Date.now()-started))/1000));
+  el('time').textContent=[Math.floor(left/60),left%60].map(v=>String(v).padStart(2,'0')).join(':');
+  el('clock').textContent=started===null?'הפעלת טיימר':'השהיה';
+}
+el('clock').onclick=()=>{
+  if(started===null)started=Date.now();
+  else{elapsed+=Date.now()-started;started=null}
+  tick();
+};
+el('reset').onclick=()=>{elapsed=0;started=null;tick()};
+setInterval(tick,500);show(0);
+</script>
+</html>

@@ -1,0 +1,8 @@
+﻿2026-12-21 11:15:47,695 INFO    batch.quality | [OK] fact_ride has rows for the day: 0 violation(s)
+2026-12-21 11:15:47,696 INFO    batch.quality | [OK] agg_line_daily has rows for the day: 0 violation(s)
+2026-12-21 11:15:47,700 INFO    batch.quality | [OK] agg planned/executed match fact_ride per line: 0 violation(s)
+2026-12-21 11:15:47,707 INFO    batch.quality | [OK] executed rides have a SIRI ride and a plausible duration: 0 violation(s)
+2026-12-21 11:15:47,713 INFO    batch.quality | [OK] planned rides start on the service day (local time, incl. night tail): 0 violation(s)
+2026-12-21 11:15:47,737 INFO    batch.quality | [OK] agg_stop_daily counts match fact_ride_stop: 0 violation(s)
+2026-12-21 11:15:47,743 INFO    batch.quality | [OK] stop arrival delays within plausible bounds: 0 violation(s)
+2026-12-21 11:15:47,750 INFO    batch.quality | [OK] observed ride stops within GPS distance threshold: 0 violation(s)

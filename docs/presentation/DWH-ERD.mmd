@@ -1,0 +1,110 @@
+erDiagram
+    dim_date {
+        integer date_key PK
+        date full_date UK
+        smallint day_of_week
+        text day_name
+        boolean is_weekend
+        smallint month
+        smallint year
+    }
+    dim_operator {
+        integer operator_key PK
+        text operator_name
+        timestamptz updated_at
+    }
+    dim_line {
+        integer line_key PK
+        integer operator_key FK
+        text line_number
+        text route_name
+        text route_mkt
+        text route_direction
+        timestamptz updated_at
+    }
+    fact_ride {
+        bigint gtfs_ride_id PK
+        integer date_key FK
+        integer line_key FK
+        integer operator_key FK
+        timestamptz planned_start
+        timestamptz planned_end
+        numeric planned_duration_min
+        smallint planned_start_hour
+        boolean is_executed
+        bigint siri_ride_id
+        text vehicle_ref
+        numeric actual_duration_min
+        numeric duration_delta_min
+        boolean duration_outlier
+        timestamptz loaded_at
+    }
+    agg_line_daily {
+        integer date_key PK, FK
+        integer line_key PK, FK
+        integer operator_key FK
+        integer planned_rides
+        integer executed_rides
+        integer missed_rides
+        numeric missed_pct
+        numeric avg_duration_delta_min
+        integer gps_pings
+        numeric avg_speed_kmh
+        numeric stopped_pct
+        timestamptz loaded_at
+    }
+    dim_stop {
+        integer stop_key PK
+        text stop_name
+        text city
+        numeric lat
+        numeric lon
+        timestamptz updated_at
+    }
+    fact_ride_stop {
+        bigint gtfs_ride_stop_id PK
+        bigint gtfs_ride_id FK
+        integer date_key FK
+        integer line_key FK
+        integer operator_key FK
+        integer stop_key FK
+        smallint stop_sequence
+        timestamptz planned_arrival
+        smallint planned_arrival_hour
+        timestamptz actual_arrival
+        numeric gps_distance_m
+        numeric arrival_delay_min
+        boolean is_observed
+        boolean delay_outlier
+        timestamptz loaded_at
+    }
+    agg_stop_daily {
+        integer date_key PK, FK
+        integer line_key PK, FK
+        integer operator_key FK
+        integer stop_key PK, FK
+        integer planned_stops
+        integer observed_stops
+        integer valid_delay_stops
+        numeric avg_delay_min
+        numeric p90_delay_min
+        numeric on_time_pct
+        numeric late_5m_pct
+        timestamptz loaded_at
+    }
+    dim_operator ||--o{ dim_line : "operator_key"
+    dim_date ||--o{ fact_ride : "date_key"
+    dim_line ||--o{ fact_ride : "line_key"
+    dim_operator ||--o{ fact_ride : "operator_key"
+    dim_date ||--o{ agg_line_daily : "date_key"
+    dim_line ||--o{ agg_line_daily : "line_key"
+    dim_operator ||--o{ agg_line_daily : "operator_key"
+    fact_ride ||--o{ fact_ride_stop : "gtfs_ride_id"
+    dim_date ||--o{ fact_ride_stop : "date_key"
+    dim_line ||--o{ fact_ride_stop : "line_key"
+    dim_operator ||--o{ fact_ride_stop : "operator_key"
+    dim_stop ||--o{ fact_ride_stop : "stop_key"
+    dim_date ||--o{ agg_stop_daily : "date_key"
+    dim_line ||--o{ agg_stop_daily : "line_key"
+    dim_operator ||--o{ agg_stop_daily : "operator_key"
+    dim_stop ||--o{ agg_stop_daily : "stop_key"

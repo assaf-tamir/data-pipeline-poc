@@ -1,0 +1,33 @@
+flowchart LR
+    subgraph sources["OpenBus Stride API"]
+        SIRI[SIRI vehicle locations]
+        PLAN[GTFS rides + stops + routes]
+        ACT[SIRI rides + stops]
+    end
+
+    subgraph streaming["Streaming path"]
+        Prod[bus-producer<br/>every 60s] --> Kafka[(Kafka KRaft<br/>transit.buses)]
+        Kafka --> ESsink[es-sink<br/>at-least-once + DLQ]
+        Kafka --> SparkS[Spark Structured Streaming<br/>5-min line windows]
+        Kafka --> Land[landing-sink<br/>raw NDJSON]
+        ESsink --> ES[(Elasticsearch)]
+        SparkS --> ES
+        ES --> Kibana[Kibana maps + logs]
+    end
+
+    subgraph batch["Batch path - Airflow DAG, daily at 07:00 IST"]
+        Land --> Mongo[(MongoDB raw zone)]
+        PLAN --> Mongo
+        ACT --> Mongo
+        Mongo --> SparkB[PySpark batch ETL]
+        SparkB --> MinIO[(MinIO lake<br/>Parquet silver/gold)]
+        SparkB --> PG[(PostgreSQL<br/>star schema + views)]
+        PG --> DQ[8 data quality checks]
+    end
+
+    subgraph bi["Analytics & BI"]
+        PG -->|analyst_ro| Dash[Streamlit Dashboard<br/>5 tabs + PyDeck maps]
+        ES --> Dash
+    end
+
+    SIRI --> Prod
