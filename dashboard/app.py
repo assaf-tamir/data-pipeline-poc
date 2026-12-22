@@ -713,8 +713,12 @@ def main() -> None:
     view = st.query_params.get("view")
     requested_date = st.query_params.get("date")
     if st.query_params.get("focus") == "1" and view in TAB_LABELS:
+        # Hide the Streamlit toolbar: with no top padding it covers the view's heading.
         st.markdown(
-            '<style>[data-testid="stMainBlockContainer"] {padding: 0 1.5rem 2rem}</style>',
+            "<style>"
+            '[data-testid="stHeader"] {display: none}'
+            '[data-testid="stMainBlockContainer"] {padding: 1rem 1.5rem 2rem}'
+            "</style>",
             unsafe_allow_html=True,
         )
         try:
