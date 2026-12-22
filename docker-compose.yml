@@ -370,6 +370,11 @@ services:
     environment:
       SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-2}
       SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-2g}
+    # Executors write the streaming state store here, so it must be the same volume the
+    # driver checkpoints to. Otherwise recreating the worker loses the state and the
+    # stream fails on restart with "state/.../N.delta does not exist".
+    volumes:
+      - spark-checkpoints:/opt/spark/checkpoints
     depends_on:
       spark-master:
         condition: service_healthy
